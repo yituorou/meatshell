@@ -30,6 +30,11 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 - **Kali 提示符里的 `㉿` 不再显示成空格（#559）。** Kali 默认的 zsh 提示符 `┌──(root㉿主机名)` 中，用户名和主机名之间的 `㉿`（U+327F）在内置终端字体和原有的回退字体里都没有字形，于是显示成两格空白。现在各平台的回退字体列表末尾加入了带该符号的韩文字体（Windows 为 Malgun Gothic，macOS 为 Apple SD Gothic Neo，Linux 为 Noto Sans CJK / NanumGothic），这类符号可以正常绘制。
 - **The `㉿` in Kali's prompt no longer shows as a blank (#559).** In Kali's default zsh prompt `┌──(root㉿hostname)`, the `㉿` (U+327F) between user and host has no glyph in the bundled terminal font or in any of the previous fallback fonts, so it showed as a two-cell gap. Each platform's fallback list now ends with a Korean font that has it (Malgun Gothic on Windows, Apple SD Gothic Neo on macOS, Noto Sans CJK / NanumGothic on Linux), so these symbols are drawn.
+- **修复 `clear` 之后向上滚动又看到清屏前的内容。** `clear` 和 Ctrl+L 在终端没有 E3 能力时只发送 `CSI 2J`、不发送 `CSI 3J`，而 MeatShell 之前只在该序列下丢弃自己保存的回滚历史和 resize 重放流，于是清屏后向上滚动会把清屏前的输出重新显示出来。现在两种序列都会丢弃；判断放在喂给解析器之后，tmux / vim 这类全屏程序每帧用 `CSI 2J` 重绘时不会清掉普通屏的历史，也不会截断它的重放流。
+- **Fix pre-clear output coming back when scrolling up after a `clear`.** `clear` and Ctrl+L send only `CSI 2J` when the terminal has no E3 capability (no `CSI 3J`), and MeatShell dropped its own scrollback history and resize replay stream only for `CSI 3J`, so scrolling up after clearing showed the pre-clear output again. Both sequences now drop them; the check runs after feeding the parser, so full-screen programs that repaint with `CSI 2J` every frame (tmux, vim) lose neither the normal screen's history nor its replay stream.
+
+- **修复 alt+tab 切走再切回后终端不响应滚轮和点击。** 按住鼠标键时切换窗口，Windows 会直接断开鼠标捕获而不发送松开事件，winit 只重置捕获计数、不补发 Released，于是 Slint 的鼠标 grab 一直挂在按下时的元素上：之后的滚轮和点击都被路由给它、不再做命中测试，终端对两者都不再响应。现在窗口失焦时会派发 `PointerExited` 清掉 grab 和 hover 状态，鼠标移回来即恢复。
+- **Fix the terminal ignoring the wheel and clicks after alt+tab.** Switching windows while a mouse button is held makes Windows break the mouse capture without sending a release, and winit only resets its capture count instead of synthesizing the Released event, so Slint's mouse grab stays on the element that was pressed: later wheel and click events are routed to it without hit-testing, and the terminal stops reacting to both. Losing window focus now dispatches `PointerExited`, clearing the grab and hover state; the next mouse move restores them.
 
 ## [0.8.5] - 2026-11-25
 
