@@ -940,6 +940,8 @@ export component AppWindow inherits Window {
     callback set-paste-confirm-enabled(bool);
     in-out property <bool> extra-paste-shortcuts-enabled: true;
     callback set-extra-paste-shortcuts-enabled(bool);
+    in-out property <bool> prompt-hint-enabled: true;
+    callback set-prompt-hint-enabled(bool);
     // SSH keepalive (Settings › Connection, #515).
     in-out property <bool> ssh-keepalive-enabled: true;
     in-out property <int> ssh-keepalive-interval: 30;
@@ -5818,6 +5820,7 @@ export component AppWindow inherits Window {
                     paste-confirm-enabled <=> root.paste-confirm-enabled;
                     right-click-copy <=> root.right-click-copy;
                     extra-paste-shortcuts-enabled <=> root.extra-paste-shortcuts-enabled;
+                    prompt-hint-enabled <=> root.prompt-hint-enabled;
                     ssh-keepalive-enabled <=> root.ssh-keepalive-enabled;
                     ssh-keepalive-interval <=> root.ssh-keepalive-interval;
                     ssh-keepalive-max <=> root.ssh-keepalive-max;
@@ -5947,6 +5950,7 @@ export component AppWindow inherits Window {
                     set-paste-confirm-enabled(v) => { root.set-paste-confirm-enabled(v); }
                     set-right-click-copy(v) => { root.set-right-click-copy(v); }
                     set-extra-paste-shortcuts-enabled(v) => { root.set-extra-paste-shortcuts-enabled(v); }
+                    set-prompt-hint-enabled(v) => { root.set-prompt-hint-enabled(v); }
                     set-ssh-keepalive(on, interval, max) => { root.set-ssh-keepalive(on, interval, max); }
                     set-zen-mode(v) => { root.set-zen-mode(v); }
                     set-welcome-as-sidebar(v) => { root.set-welcome-as-sidebar(v); }

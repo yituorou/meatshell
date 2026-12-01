@@ -224,6 +224,24 @@ pub(super) fn wire_interface_toggles(
         });
     }
     window.set_extra_paste_shortcuts_enabled(store.borrow().extra_paste_shortcuts_enabled());
+    window.set_prompt_hint_enabled(store.borrow().prompt_hint_enabled());
+    {
+        let store = store.clone();
+        let registry = registry.clone();
+        let weak = window.as_weak();
+        window.on_set_prompt_hint_enabled(move |enabled| {
+            let mut store = store.borrow_mut();
+            store.set_prompt_hint_enabled(enabled);
+            let _ = store.save();
+            drop(store);
+            if !enabled {
+                if let Some(w) = weak.upgrade() {
+                    super::terminal_ui::clear_all_hints(&w);
+                }
+            }
+            registry.broadcast_config_changed();
+        });
+    }
     window.set_zen_mode(store.borrow().zen_mode());
     {
         let store = store.clone();

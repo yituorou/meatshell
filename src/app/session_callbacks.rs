@@ -1795,6 +1795,11 @@ pub(super) fn listen_for_config_changes(ctx: &WinCtx, sessions_model: &Rc<VecMod
                 // Command-bar visibility is a global preference.
                 w.set_cmd_bar_hidden(store.borrow().cmd_bar_hidden());
                 w.set_right_click_copy(store.borrow().right_click_copy());
+                let prompt_hint_enabled = store.borrow().prompt_hint_enabled();
+                w.set_prompt_hint_enabled(prompt_hint_enabled);
+                if !prompt_hint_enabled {
+                    super::terminal_ui::clear_all_hints(&w);
+                }
                 // Persisted terminal font size (settings stepper) is global too.
                 w.set_term_font_size(store.borrow().font_size() as f32);
                 // SSH keepalive (#515) is a client-wide setting.

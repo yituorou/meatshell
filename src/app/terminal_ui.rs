@@ -231,7 +231,8 @@ pub(super) fn rebuild_tab_display(win: &AppWindow, bufs: &TermBuffers, tab_id: &
         // Only the live view has a meaningful cursor: scrolled-back renders
         // report `cursor_row` offset into the scrollback, and alt-screen / mouse
         // tracking screens belong to the remote app, not to a shell prompt.
-        let hint = if buf.view_offset == 0 && !b.is_alt && !b.mouse_tracked {
+        let hint_enabled = win.get_prompt_hint_enabled();
+        let hint = if hint_enabled && buf.view_offset == 0 && !b.is_alt && !b.mouse_tracked {
             prompt_hint::hint_for_cached(tab_id, buf.parser.screen())
         } else {
             None
@@ -317,6 +318,31 @@ pub(super) fn clear_hint(win: &AppWindow, tab_id: &str) {
             row.hint_col = 0;
         }
     });
+}
+
+/// Hide any open completion popups across all tabs immediately (e.g. when the
+/// user disables terminal command hints in Settings).
+pub(super) fn clear_all_hints(win: &AppWindow) {
+    use slint::Model as _;
+    let terminals = win.get_terminals();
+    let Some(model) = terminals.as_any().downcast_ref::<VecModel<TerminalState>>() else {
+        return;
+    };
+    let mut changed = false;
+    for i in 0..model.row_count() {
+        if let Some(mut row) = model.row_data(i) {
+            if row.hint_row != -1 || row.hint_items.row_count() > 0 {
+                row.hint_items = ModelRc::from(Rc::new(VecModel::<SharedString>::default()));
+                row.hint_row = -1;
+                row.hint_col = 0;
+                model.set_row_data(i, row);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        win.window().request_redraw();
+    }
 }
 
 /// True when two small overlay models (find matches, selection rects) hold the

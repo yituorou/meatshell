@@ -837,6 +837,7 @@ export component InterfacePanel inherits Rectangle {
     in-out property <bool> paste-confirm-enabled: true;
     in-out property <bool> right-click-copy: false;
     in-out property <bool> extra-paste-shortcuts-enabled: true;
+    in-out property <bool> prompt-hint-enabled: true;
     // SSH keepalive (Settings › Connection, #515).
     in-out property <bool> ssh-keepalive-enabled: true;
     in-out property <int> ssh-keepalive-interval: 30;
@@ -1015,6 +1016,7 @@ export component InterfacePanel inherits Rectangle {
     callback set-paste-confirm-enabled(bool);
     callback set-right-click-copy(bool);
     callback set-extra-paste-shortcuts-enabled(bool);
+    callback set-prompt-hint-enabled(bool);
     callback set-ssh-keepalive(bool /* enabled */, int /* interval s */, int /* max missed */);
     callback set-zen-mode(bool);
     callback set-welcome-as-sidebar(bool);
@@ -1459,10 +1461,19 @@ export component InterfacePanel inherits Rectangle {
                     label: root.lang-en ? "Additional paste shortcuts" : "额外粘贴快捷键";
                     desc: root.lang-en ? "Enable Ctrl+Alt+V, Shift+Insert, and middle-click paste."
                                        : "启用 Ctrl+Alt+V、Shift+Insert 和鼠标中键粘贴。";
-                    show-divider: false;
                     Switch {
                         on: root.extra-paste-shortcuts-enabled;
                         toggled(v) => { root.extra-paste-shortcuts-enabled = v; root.set-extra-paste-shortcuts-enabled(v); }
+                    }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Terminal command hints" : "终端命令行提示";
+                    desc: root.lang-en ? "Show inline command completion popup under the shell prompt cursor."
+                                       : "在终端光标下方弹出命令行补全提示词列表。";
+                    show-divider: false;
+                    Switch {
+                        on: root.prompt-hint-enabled;
+                        toggled(v) => { root.prompt-hint-enabled = v; root.set-prompt-hint-enabled(v); }
                     }
                 }
             }
