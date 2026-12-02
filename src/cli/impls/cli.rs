@@ -137,8 +137,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             ))?
         }
         CliCommand::Help => {
-            print_help();
-            return Ok(());
+            // Help renders straight from the help table, bypassing the JSON
+            // envelope that would otherwise wrap it.
+            return super::help::handle(args);
         }
     };
 
@@ -222,30 +223,14 @@ fn print_human(command: CliCommand, value: &Value) {
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
         ),
-        CliCommand::Help => println!(
-            "{}",
-            serde_json::to_string_pretty(value).unwrap_or_default()
-        ),
+        CliCommand::Help => {
+            unreachable!("help is handled in run")
+        }
     }
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-fn print_help() {
-    println!(
-        "MeatShell CLI\n\n\
-         Usage:\n\
-           meatshell cli import <export.json> [--dry-run] [--json]\n\
-           meatshell cli sessions [--group <name>] [--json]\n\
-           meatshell cli session <session-id> [--json]\n\
-           meatshell cli exec <session-id> [--timeout <seconds>] [--json] -- <command>\n\
-           meatshell cli files <session-id> [path] [--json]\n\
-           meatshell cli read <session-id> <remote-path> [--json]\n\
-           meatshell cli upload <session-id> <local-path> <remote-directory> [--json]\n\
-           meatshell cli download <session-id> <remote-path> <local-directory> [--json]"
-    );
 }
 
 #[cfg(test)]

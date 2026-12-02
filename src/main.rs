@@ -132,6 +132,23 @@ fn main() -> anyhow::Result<()> {
             // forwarded to the PTY via the `edited` callback.  The vim/Shift side-effects
             // are handled instead by the C0-marker + 3-layer Backspace filters in
             // `app::on_send_key`, so we no longer need (and must not use) ImmDisableIME.
+            {
+                // No subcommand means "launch the GUI", but the `cli` and `mcp serve`
+                // entry points are obscure enough that most users (and agents) would
+                // never guess they exist without reading the docs. When we were started
+                // from an interactive terminal, point them at those entry points once,
+                // on stderr so we never pollute stdout (CLI/MCP payloads or a caller's
+                // pipe). Double-clicked launches have no attached terminal, so
+                // `is_terminal()` is false and the hint stays silent.
+                use std::io::IsTerminal;
+                if std::io::stderr().is_terminal() {
+                    eprintln!(
+                        "MeatShell: launching the desktop GUI.\n  \
+                         CLI (scripts/agents):  meatshell cli help\n  \
+                         MCP server:            meatshell mcp serve"
+                    );
+                }
+            }
             let intent = app::launch::parse(&args);
             app::run(intent)
         }
