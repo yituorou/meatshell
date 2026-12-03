@@ -14,6 +14,11 @@
 //!   handed over on stdin so it never shows up in the process list. The Flatpak
 //!   bundle builds FreeRDP into `/app` (see `packaging/flatpak`), so no separate
 //!   installation is needed there.
+//!
+//! The client used to be fire and forget. It is now owned by the tab that
+//! started it (#558): [`spawn`] hands back the child process, so
+//! `app::rdp_tabs` can tell when the remote desktop window is gone and hang it
+//! up when the tab closes.
 
 use std::process::Command;
 
@@ -53,13 +58,54 @@ struct Account<'a> {
     extra_args: Vec<String>,
 }
 
+/// A started remote desktop client: the process that owns the session window,
+/// plus what the tab card shows about it.
+pub(crate) struct Client {
+    pub(crate) child: std::process::Child,
+    /// The binary owning the desktop window (`mstsc`, `xfreerdp3`, …).
+    pub(crate) client: &'static str,
+    /// Endpoint, for the log line.
+    pub(crate) target: String,
+}
+
 /// Start the system remote desktop client for `session`.
 ///
-/// `Ok` carries a short description of what was launched (shown as a hint on
-/// the welcome page), `Err` a human-readable reason. This call is fire and
-/// forget: the client owns its own window and lifetime.
-pub(crate) fn launch(session: &Session) -> Result<String, String> {
-    with_account(session, |account| start_client(account, &session.id))
+/// The caller owns the returned child: it is expected to wait for it (so the
+/// tab knows when the window closed) and to kill it when the tab goes away.
+pub(crate) fn spawn(session: &Session) -> Result<Client, String> {
+    let (target, _) = labels(session);
+    with_account(session, |account_details| {
+        start_client(account_details, &session.id).map(|(child, client)| Client {
+            child,
+            client,
+            target,
+        })
+    })
+}
+
+/// Endpoint (`host:port`) and account (`DOMAIN\user`, `user`, or "—") shown in
+/// the tab card. Never contains the password.
+pub(crate) fn labels(session: &Session) -> (String, String) {
+    let host = session.host.trim();
+    let port = if session.port == 0 {
+        RDP_DEFAULT_PORT
+    } else {
+        session.port
+    };
+    let (user, implied_domain) = split_user_domain(session.user.trim());
+    let domain = if session.rdp_domain.trim().is_empty() {
+        implied_domain
+    } else {
+        session.rdp_domain.trim().to_string()
+    };
+    let account = if user.is_empty() {
+        "—".to_string()
+    } else if domain.is_empty() {
+        user
+    } else {
+        format!("{domain}\\{user}")
+    };
+    (format!("{host}:{port}"), account)
 }
 
 /// Validate on save and again on launch (imported configs are untrusted).
@@ -343,7 +389,10 @@ mod credman {
 }
 
 #[cfg(windows)]
-fn start_client(account: &Account<'_>, session_id: &str) -> Result<String, String> {
+fn start_client(
+    account: &Account<'_>,
+    session_id: &str,
+) -> Result<(std::process::Child, &'static str), String> {
     let saved_credential = save_credential(account);
     let path = rdp_file_path(session_id);
     std::fs::write(&path, rdp_file_contents(account, saved_credential)).map_err(|err| {
@@ -353,7 +402,7 @@ fn start_client(account: &Account<'_>, session_id: &str) -> Result<String, Strin
             path.display()
         )
     })?;
-    Command::new("mstsc").arg(&path).spawn().map_err(|err| {
+    let child = Command::new("mstsc").arg(&path).spawn().map_err(|err| {
         format!(
             "{} mstsc: {err}",
             t(
@@ -362,7 +411,7 @@ fn start_client(account: &Account<'_>, session_id: &str) -> Result<String, Strin
             )
         )
     })?;
-    Ok(format!("{}:{} (mstsc)", account.host, account.port))
+    Ok((child, "mstsc"))
 }
 
 /// Portable pieces of the FreeRDP hand-off: which flavour the installed client
@@ -1025,7 +1074,10 @@ fn early_exit(child: &mut std::process::Child) -> Option<String> {
 /// Linux / BSD: drive FreeRDP's `xfreerdp3` / `xfreerdp`. macOS: its native
 /// SDL client first, then `xfreerdp` when XQuartz provides `DISPLAY` (#570).
 #[cfg(not(windows))]
-fn start_client(account: &Account<'_>, _session_id: &str) -> Result<String, String> {
+fn start_client(
+    account: &Account<'_>,
+    _session_id: &str,
+) -> Result<(std::process::Child, &'static str), String> {
     let display = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let Some(clients) = freerdp::clients(cfg!(target_os = "macos"), display) else {
         return Err(t(
@@ -1074,18 +1126,18 @@ fn start_client(account: &Account<'_>, _session_id: &str) -> Result<String, Stri
                 )
             ));
         }
-        // Detached reaper: `Child` does not wait on drop, so without this every
-        // connect would leave a zombie behind for as long as meatshell runs.
-        // The stderr pipe is drained in the same thread — a full pipe would
-        // block the client.
-        let stderr = child.stderr.take();
-        std::thread::spawn(move || {
-            if let Some(mut pipe) = stderr {
+        // A full stderr pipe would block the client, so somebody has to keep
+        // reading it until the process exits. The tab only needs the exit
+        // status, so this thread just drains the pipe (#558).
+        if let Some(pipe) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut pipe = pipe;
+                // Nothing reads the client's diagnostics: it must simply never
+                // block on a full pipe.
                 let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            }
-            let _ = child.wait();
-        });
-        return Ok(format!("{}:{} ({client})", account.host, account.port));
+            });
+        }
+        return Ok((child, client));
     }
     Err(if freerdp::in_flatpak_sandbox() {
         t(
@@ -1188,6 +1240,38 @@ mod tests {
         assert!(!preview.contains("super-secret"));
         session.rdp_network = "wan".into();
         assert!(validate_options(&session).is_err());
+    }
+
+    #[test]
+    fn tab_labels_name_the_endpoint_and_the_account_but_never_the_password() {
+        let mut session = Session::new_empty();
+        session.host = " 10.0.0.5 ".into();
+        // A saved session may carry no port at all; RDP's own default applies.
+        session.port = 0;
+        session.user = "alice".into();
+        session.password = crate::config::Secret::new("s3cret");
+        assert_eq!(
+            labels(&session),
+            ("10.0.0.5:3389".to_string(), "alice".to_string())
+        );
+
+        // The dialog's own domain field wins, and the card shows the logon form.
+        session.rdp_domain = "CONTOSO".into();
+        assert_eq!(labels(&session).1, "CONTOSO\\alice");
+
+        // An empty user is shown as a dash, never as an empty string.
+        session.user = "".into();
+        assert_eq!(labels(&session).1, "—");
+
+        // A domain typed into the user field survives; the port follows.
+        session.user = "corp\\bob".into();
+        session.rdp_domain = "".into();
+        session.port = 3390;
+        assert_eq!(
+            labels(&session),
+            ("10.0.0.5:3390".to_string(), "corp\\bob".to_string())
+        );
+        assert!(!labels(&session).1.contains("s3cret"));
     }
 
     #[test]

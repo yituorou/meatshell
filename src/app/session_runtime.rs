@@ -74,10 +74,11 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
             initial_rows,
         ),
         SessionKind::Rdp => {
-            // RDP sessions are handed to the system remote desktop client and
-            // never get a tab (see `on_connect_session`), so this arm is only a
-            // safety net for a saved session edited into another kind.
-            tracing::warn!("RDP session cannot be hosted in a tab; not starting");
+            // RDP sessions are hosted by `rdp_tabs` (see `on_connect_session`),
+            // which owns the system client process instead of a PTY, so this
+            // arm is only a safety net for a saved session edited into another
+            // kind.
+            tracing::warn!("RDP session cannot be hosted in a terminal tab; not starting");
             return;
         }
     };

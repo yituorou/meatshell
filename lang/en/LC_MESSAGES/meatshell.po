@@ -932,3 +932,12 @@ msgstr "Select all"
 
 msgid "Clear selection"
 msgstr "Clear selection"
+
+msgid "Reconnect"
+msgstr "Reconnect"
+
+msgid "Disconnect"
+msgstr "Disconnect"
+
+msgid "The desktop opens in the system remote desktop window; closing this tab ends the session."
+msgstr "The desktop opens in the system remote desktop window; closing this tab ends the session."

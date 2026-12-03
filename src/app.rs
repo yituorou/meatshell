@@ -35,6 +35,7 @@ mod panes;
 mod port_forward;
 mod prompt_hint;
 mod quick_commands;
+mod rdp_tabs;
 mod recents;
 mod resource_ui;
 mod save_tab_session;
@@ -85,6 +86,7 @@ use self::open_window::*;
 use self::panes::*;
 use self::port_forward::*;
 use self::quick_commands::*;
+use self::rdp_tabs::*;
 use self::resource_ui::*;
 use self::session_callbacks::*;
 use self::session_event::*;
@@ -114,6 +116,10 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 #[path = "../tests/app/terminal_ingest/mod.rs"]
 mod ingest_frame_tests;
+
+#[cfg(test)]
+#[path = "../tests/app/rdp_tabs/mod.rs"]
+mod rdp_tab_tests;
 
 use anyhow::{Context, Result};
 use i_slint_backend_winit::WinitWindowAccessor;

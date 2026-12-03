@@ -104,6 +104,9 @@ pub(super) fn wire_session_callbacks(
     tab_routes: TabRoutes,
     tab_titles: Rc<RefCell<HashMap<String, String>>>,
     editor_win: Rc<EditorWindow>,
+    // RDP clients opened from this window (#558); the connect branch hands a
+    // session to it instead of starting a terminal.
+    rdp: Arc<Mutex<RdpHost>>,
 ) {
     window.global::<crate::ui::JumpSearch>().on_matches(|label, query| {
         super::jump_picker::matches(label.as_str(), query.as_str())
@@ -1274,6 +1277,11 @@ pub(super) fn wire_session_callbacks(
         let local_net_hist = local_net_hist.clone();
         let sftp_follow_cd = sftp_follow_cd.clone();
         let tab_routes = tab_routes.clone();
+        // The RDP branch (#558) registers its tab on its own, without a terminal
+        // state, so it re-flattens the panes itself.
+        let connect_panes = panes_model.clone();
+        let connect_splitters = splitters_model.clone();
+        let connect_rdp = rdp.clone();
         let repeat_guard = RefCell::new(DoubleClickGuard::default());
         window.on_connect_session(move |id: SharedString| {
             let id = id.to_string();
@@ -1315,26 +1323,47 @@ pub(super) fn wire_session_callbacks(
             if let Some(w) = weak.upgrade() {
                 super::recents::record(&w, &store, &id);
             }
-            // ── RDP: hand the saved account to the system client, open no tab ──
-            // FinalShell does the same thing: meatshell stores host / port /
-            // user / password and starts the operating system's own remote
-            // desktop client (mstsc on Windows), so the session lives in a
-            // native window rather than in one of our tabs.
+            // ── RDP: a real tab that owns the system client (#558) ──
+            // The desktop still opens in the client's own window — meatshell
+            // does not speak RDP — but the session now lives in the tab strip:
+            // it can be switched to, shows its state, and closing the tab hangs
+            // the client up instead of leaving an orphan window behind.
             if session.kind == SessionKind::Rdp {
-                let message = match crate::rdp::launch(&session) {
-                    Ok(started) => format!(
-                        "{} {}",
-                        t(
-                            "已用系统远程桌面打开",
-                            "Opened with the system remote desktop client"
-                        ),
-                        started
-                    ),
-                    Err(err) => format!("{}: {err}", t("RDP 启动失败", "Failed to start RDP")),
-                };
-                tracing::info!("{message}");
+                let tab_id = format!("rdp-{}", uuid::Uuid::new_v4());
+                let tab_title = session.name.clone();
+                let conn_label = format!("rdp {}:{}", session.host, session.port);
+                tab_statuses.lock().unwrap().insert(
+                    tab_id.clone(),
+                    TabStatus {
+                        host: conn_label,
+                        user: session.user.clone(),
+                        session_id: id.clone(),
+                        state: 0,
+                        is_local: false,
+                        ..Default::default()
+                    },
+                );
+                tabs_model.push(TabInfo {
+                    id: tab_id.clone().into(),
+                    title_len: tab_title_len(&tab_title),
+                    title: tab_title.into(),
+                    kind: "rdp".into(),
+                    // "Running" from the strip's point of view; the card turns
+                    // the dot amber once the client exits.
+                    connected: true,
+                    local: false,
+                });
+                layout.borrow_mut().add_tab(tab_id.clone());
                 if let Some(w) = weak.upgrade() {
-                    w.set_ssh_import_hint(message.into());
+                    refresh_panes(
+                        &w,
+                        &layout.borrow(),
+                        content_size.get(),
+                        &tabs_model,
+                        &connect_panes,
+                        &connect_splitters,
+                    );
+                    super::rdp_tabs::open(&w, &connect_rdp, &tab_id, &session);
                 }
                 return;
             }
@@ -1349,8 +1378,8 @@ pub(super) fn wire_session_callbacks(
                 }
                 SessionKind::Telnet => format!("telnet {}:{}", session.host, session.port),
                 SessionKind::Local => format!("local {}", session.name),
-                // RDP opens in the system client instead of a tab (see the
-                // early return above); this label only exists for completeness.
+                // RDP has its own tab branch above (#558); this label only
+                // exists so the match stays exhaustive.
                 SessionKind::Rdp => format!("rdp {}:{}", session.host, session.port),
             };
             // Compatibility mode also suppresses the SFTP side-channel so
