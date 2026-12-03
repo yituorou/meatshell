@@ -213,6 +213,10 @@ pub struct ConfigFile {
     /// enabled for existing users (#300).
     #[serde(default)]
     pub extra_paste_shortcuts_disabled: bool,
+    /// Stored inverted so inline terminal command completion hints stay enabled
+    /// for existing users unless explicitly turned off in Input settings.
+    #[serde(default)]
+    pub prompt_hint_disabled: bool,
     /// User-customised keyboard shortcuts: action id → chord string such as
     /// "Ctrl+Shift+C". Only overrides are stored; an action missing here uses
     /// its built-in (platform-specific) default, so "reset all" is just

@@ -1142,6 +1142,14 @@ impl ConfigStore {
         !self.cache.extra_paste_shortcuts_disabled
     }
 
+    pub fn prompt_hint_enabled(&self) -> bool {
+        !self.cache.prompt_hint_disabled
+    }
+
+    pub fn set_prompt_hint_enabled(&mut self, enabled: bool) {
+        self.cache.prompt_hint_disabled = !enabled;
+    }
+
     pub fn set_extra_paste_shortcuts_enabled(&mut self, enabled: bool) {
         self.cache.extra_paste_shortcuts_disabled = !enabled;
     }
@@ -2560,6 +2568,24 @@ mod tests {
         let _ = std::fs::remove_file(&store.path);
     }
 
+
+    #[test]
+    fn prompt_hint_defaults_enabled_and_persists_opt_out() {
+        let mut store = temp_store();
+        store.cache = serde_json::from_str("{}").unwrap();
+        assert!(store.prompt_hint_enabled());
+        store.set_prompt_hint_enabled(false);
+        store.save().unwrap();
+        let disk: ConfigFile =
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert!(disk.prompt_hint_disabled);
+        store.set_prompt_hint_enabled(true);
+        store.save().unwrap();
+        let disk: ConfigFile =
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert!(!disk.prompt_hint_disabled);
+        let _ = std::fs::remove_file(&store.path);
+    }
 
     #[test]
     fn terminal_cursor_style_defaults_and_validates() {
