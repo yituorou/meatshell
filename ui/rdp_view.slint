@@ -24,7 +24,10 @@ export component RdpView inherits Rectangle {
 
     card := Rectangle {
         width: min(parent.width - 48px, 460px);
-        height: min(parent.height - 32px, 220px);
+        // Hug the content: a card with an error line is taller than one that
+        // only reports "running", instead of both reserving 220px and leaving
+        // a pocket of empty space under the buttons.
+        height: min(parent.height - 32px, card-content.preferred-height + 40px);
         x: (parent.width - self.width) / 2;
         y: max(0px, (parent.height - self.height) / 2);
         border-radius: Theme.radius-lg;
@@ -33,11 +36,13 @@ export component RdpView inherits Rectangle {
         border-color: Theme.border-subtle;
         clip: true;
 
-        VerticalLayout {
+        card-content := VerticalLayout {
             x: 22px;
             y: 20px;
             width: parent.width - 44px;
-            height: parent.height - 40px;
+            // The card's height comes from this layout, so it must not stretch
+            // to the parent (that would be circular).
+            height: card-content.preferred-height;
             spacing: 10px;
 
             HorizontalLayout {
@@ -132,12 +137,6 @@ export component RdpView inherits Rectangle {
                 horizontal-stretch: 1;
             }
 
-            // Tabs the footer down to the bottom of the card.
-            Rectangle {
-                vertical-stretch: 1;
-                min-height: 0px;
-            }
-
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -147,7 +146,10 @@ export component RdpView inherits Rectangle {
                     text: info.state == 0 ? @tr("Reconnect") : @tr("Connect");
                     clicked => { root.reconnect(); }
                 }
-                GhostButton {
+                // Only while a desktop is actually running: hanging up a client
+                // that already exited is impossible, so the button would be a
+                // dead control.
+                if info.state == 0 : GhostButton {
                     width: 96px;
                     text: @tr("Disconnect");
                     clicked => { root.disconnect(); }

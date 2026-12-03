@@ -127,7 +127,8 @@ fn fixture(info: RdpTabState) -> (std::rc::Rc<MinimalSoftwareWindow>, RdpFixture
 }
 
 /// The card is centred and keeps its 460px cap, so it never spans the whole
-/// terminal area (which is what a missing width/height would look like).
+/// terminal area (which is what a missing width/height would look like). Its
+/// height hugs the content instead of reserving a fixed box.
 #[test]
 fn the_session_card_paints_centred_and_sized() {
     let (window, _ui) = fixture(state(
@@ -144,9 +145,12 @@ fn the_session_card_paints_centred_and_sized() {
         (458..=462).contains(&width),
         "card width {width} is not the 460px cap"
     );
+    // A one-line status card: icon, status, buttons, footnote and the four
+    // 10px gaps. Anything near the old 220px box means the height went back to
+    // being reserved rather than computed.
     assert!(
-        (218..=222).contains(&height),
-        "card height {height} is not the 220px cap"
+        (165..=200).contains(&height),
+        "a card without a detail line should hug its content, got {height}px"
     );
     let centre = (left + right) / 2;
     assert!(
@@ -157,7 +161,8 @@ fn the_session_card_paints_centred_and_sized() {
 }
 
 /// The state line and the detail line are real: a failed client says something
-/// the running one does not, so the two frames must differ.
+/// the running one does not, so the two frames must differ — and the extra
+/// wrapped line makes the card taller rather than being clipped.
 #[test]
 fn a_failed_client_paints_its_reason() {
     let (window, ui) = fixture(state(0, "Remote desktop running", ""));
@@ -172,6 +177,13 @@ fn a_failed_client_paints_its_reason() {
     assert!(
         differ(&running, &failed) > 200,
         "the failed card is indistinguishable from the running one"
+    );
+    let (_, rt, _, rb) = card_bbox(&running).expect("running card");
+    let (_, ft, _, fb) = card_bbox(&failed).expect("failed card");
+    let (running_h, failed_h) = (rb - rt + 1, fb - ft + 1);
+    assert!(
+        failed_h > running_h,
+        "the detail line must make the card taller ({failed_h} vs {running_h})"
     );
     // The error line is below the state line, so the lower half of the card
     // must change too — not just the status dot's colour.
