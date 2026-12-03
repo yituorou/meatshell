@@ -67,6 +67,9 @@ pub struct WindowState {
     pub dock_stacks: Rc<RefCell<DockStacks>>,
     pub tabs_model: Rc<slint::VecModel<TabInfo>>,
     pub terminals_model: Rc<slint::VecModel<TerminalState>>,
+    /// RDP clients started from this window's tabs (#558). Closing the window
+    /// drops this host, which hangs every desktop client up.
+    pub(super) rdp: Arc<Mutex<super::rdp_tabs::RdpHost>>,
     pub panes_model: Rc<slint::VecModel<PaneInfo>>,
     pub splitters_model: Rc<slint::VecModel<SplitterInfo>>,
     /// Repeated Slint timers owned by this window (e.g. the 1 Hz system

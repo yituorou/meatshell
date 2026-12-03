@@ -1,0 +1,168 @@
+import { Theme } from "theme.slint";
+import { GhostButton, PrimaryButton } from "widgets.slint";
+
+// One RDP tab (#558). The desktop itself is painted by the system client
+// (mstsc / FreeRDP) in its own native window; this card is the tab's face in
+// meatshell — what the tab is connected to, who is logged on, which client
+// owns the window, and whether it is still running.
+export struct RdpTabState {
+    id: string,
+    target: string,    // "host:port"
+    account: string,   // "DOMAIN\user" | "user" | "—"
+    client: string,    // "mstsc" | "xfreerdp3" | "" while starting
+    status: string,    // one line: running / closed / failed
+    detail: string,    // exit code or error text, empty when healthy
+    state: int,        // 0 running, 1 exited, 2 failed
+}
+
+export component RdpView inherits Rectangle {
+    in property <RdpTabState> info;
+    callback reconnect();
+    callback disconnect();
+
+    background: Theme.term-bg;
+
+    card := Rectangle {
+        width: min(parent.width - 48px, 460px);
+        // Hug the content: a card with an error line is taller than one that
+        // only reports "running", instead of both reserving 220px and leaving
+        // a pocket of empty space under the buttons.
+        height: min(parent.height - 32px, card-content.preferred-height + 40px);
+        x: (parent.width - self.width) / 2;
+        y: max(0px, (parent.height - self.height) / 2);
+        border-radius: Theme.radius-lg;
+        background: Theme.bg-panel;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        clip: true;
+
+        card-content := VerticalLayout {
+            x: 22px;
+            y: 20px;
+            width: parent.width - 44px;
+            // The card's height comes from this layout, so it must not stretch
+            // to the parent (that would be circular).
+            height: card-content.preferred-height;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.accent.with-alpha(0.12);
+
+                    Text {
+                        text: "\u{E30C}";   // Material "desktop_windows"
+                        font-family: "Material Icons";
+                        font-size: 22px;
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Auto-height layout inside the 40px icon row: the spacers
+                // take the slack, which keeps the two lines optically centred
+                // against the icon.
+                VerticalLayout {
+                    spacing: 2px;
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+
+                    Text {
+                        text: info.target;
+                        font-size: Theme.fs-lg;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: info.account;
+                        font-size: Theme.fs-sm;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            // State line: dot + what the tab is doing right now.
+            HorizontalLayout {
+                spacing: 7px;
+                alignment: start;
+
+                // A text glyph rather than a Rectangle: a layout child has no
+                // y of its own, so this is the only way to centre the dot
+                // vertically against the status line.
+                Text {
+                    text: "●";
+                    font-size: 7px;
+                    color: info.state == 0 ? Theme.success
+                        : info.state == 2 ? Theme.danger
+                        : Theme.warning;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: info.status;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                if info.client != "" : Text {
+                    text: "· " + info.client;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Exit code / launch error. Wraps, so a long FreeRDP hint stays
+            // readable instead of being cut off.
+            if info.detail != "" : Text {
+                text: info.detail;
+                font-size: Theme.fs-xs;
+                color: info.state == 2 ? Theme.danger : Theme.text-muted;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                PrimaryButton {
+                    width: 96px;
+                    text: info.state == 0 ? @tr("Reconnect") : @tr("Connect");
+                    clicked => { root.reconnect(); }
+                }
+                // Only while a desktop is actually running: hanging up a client
+                // that already exited is impossible, so the button would be a
+                // dead control.
+                if info.state == 0 : GhostButton {
+                    width: 96px;
+                    text: @tr("Disconnect");
+                    clicked => { root.disconnect(); }
+                }
+            }
+
+            Text {
+                text: @tr("The desktop opens in the system remote desktop window; closing this tab ends the session.");
+                font-size: Theme.fs-xs;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}

@@ -219,6 +219,11 @@ pub(super) fn open_window(
     // Files open as editor tabs (#494); see editor_tabs.rs.
     let editor_docs_model: Rc<VecModel<EditorDoc>> = Rc::new(VecModel::default());
     window.set_editor_docs(ModelRc::from(editor_docs_model.clone()));
+    // RDP tabs (#558): one card per remote desktop session, see rdp_tabs.rs.
+    let rdp_tabs_model: Rc<VecModel<RdpTabState>> = Rc::new(VecModel::default());
+    window.set_rdp_tabs(ModelRc::from(rdp_tabs_model.clone()));
+    let rdp_host: Arc<Mutex<RdpHost>> = Arc::new(Mutex::new(RdpHost::default()));
+    super::rdp_tabs::wire(&window, rdp_host.clone());
 
     // Split-pane layout tree (v0.5). Starts as a single pane owning the welcome
     // tab; tab opens/closes/moves mutate it and re-flatten into the `panes`
@@ -526,6 +531,7 @@ pub(super) fn open_window(
             dock_stacks: dock_stacks.clone(),
             tabs_model: tabs_model.clone(),
             terminals_model: terminals_model.clone(),
+            rdp: rdp_host.clone(),
             panes_model: panes_model.clone(),
             splitters_model: splitters_model.clone(),
             timers: window_timers.clone(),
@@ -650,6 +656,7 @@ pub(super) fn open_window(
         core.tab_routes.clone(),
         tab_titles.clone(),
         editor_win.clone(),
+        rdp_host.clone(),
     );
     super::save_tab_session::wire(
         &window,
@@ -729,6 +736,7 @@ pub(super) fn open_window(
         sftp_handles.clone(),
         sftp_last_cwd.clone(),
         tab_titles.clone(),
+        rdp_host.clone(),
     );
     wire_sftp_callbacks(
         &window,

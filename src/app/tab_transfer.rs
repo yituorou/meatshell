@@ -509,6 +509,9 @@ pub(super) fn forget_window_state(core: &Rc<AppCore>, window_id: u64) {
         // its monitor windows now rather than relying on the handle drops.
         st.timers.borrow_mut().clear();
         st.transfer_speeds.clear();
+        // Desktop clients are owned by their tabs (#558); hang them up before
+        // the window's callbacks — and with them the host — are dropped.
+        super::rdp_tabs::shutdown(&st.rdp);
         let _ = st.proc_win.hide();
         let _ = st.sys_win.hide();
         let _ = st.editor_win.hide();

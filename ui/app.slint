@@ -34,6 +34,7 @@ import { ProcWindow, ProcRow } from "proc_window.slint";
 import { SystemInfoWindow, SysInfoRow, SysMetricRow, SysNetRow } from "system_info_window.slint";
 import { EditorWindow } from "editor_window.slint";
 import { EditorPane, EditorFindResult, EditorDoc } from "editor_pane.slint";
+import { RdpView, RdpTabState } from "rdp_view.slint";
 import { InterfacePanel, OutputRuleItem, WslProfileInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ColorThemeItem, TermSchemeItem, SettingsHit } from "interface_panel.slint";
 // Re-export so `slint::include_modules!` generates the detached Rust window types.
 export { ProcWindow, SystemInfoWindow, EditorWindow }
@@ -1274,6 +1275,11 @@ export component AppWindow inherits Window {
     callback panel-extent-drag(int /* panel index */, float /* pos */);
     in-out property <string> active-tab-id: "welcome";
     in property <[TerminalState]> terminals;
+    // RDP tabs (#558): the card each rdp-* tab shows. The desktop itself is a
+    // native window of the system client; this model only carries its state.
+    in property <[RdpTabState]> rdp-tabs;
+    callback rdp-reconnect(string /* tab-id */);
+    callback rdp-disconnect(string /* tab-id */);
 
     // --- Dialog state ------------------------------------------------------
     in-out property <bool> dialog-open: false;
@@ -2925,6 +2931,19 @@ export component AppWindow inherits Window {
                         editor-replace-all(query, replacement) => {
                             root.editor-doc-replace-all(doc.id, query, replacement);
                         }
+                    }
+
+                    // RDP tabs (#558): the session card for a remote desktop tab.
+                    // The desktop is painted by the system client in its own
+                    // window — this is the tab, so the session stays reachable
+                    // from the strip instead of getting lost in the taskbar.
+                    for rdp in root.rdp-tabs : RdpView {
+                        visible: rdp.id == pane.active-id;
+                        width: rdp.id == pane.active-id ? parent.width : 0px;
+                        height: rdp.id == pane.active-id ? parent.height : 0px;
+                        info: rdp;
+                        reconnect => { root.rdp-reconnect(rdp.id); }
+                        disconnect => { root.rdp-disconnect(rdp.id); }
                     }
 
                     // Windows may show the terminal model being reconstructed when
