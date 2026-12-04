@@ -1,28 +1,210 @@
 import { Theme } from "theme.slint";
 import { GhostButton, PrimaryButton } from "widgets.slint";
 
-// One RDP tab (#558). The desktop itself is painted by the system client
-// (mstsc / FreeRDP) in its own native window; this card is the tab's face in
-// meatshell — what the tab is connected to, who is logged on, which client
-// owns the window, and whether it is still running.
+// One RDP tab (#558). The desktop is rendered here, inside the tab: meatshell
+// speaks RDP itself and paints the decoded frames, so the session is not a
+// separate OS window any more.
 export struct RdpTabState {
     id: string,
     target: string,    // "host:port"
     account: string,   // "DOMAIN\user" | "user" | "—"
-    client: string,    // "mstsc" | "xfreerdp3" | "" while starting
-    status: string,    // one line: running / closed / failed
-    detail: string,    // exit code or error text, empty when healthy
+    client: string,    // "meatshell" while our own client owns the session
+    status: string,    // one line: connecting / running / closed / failed
+    detail: string,    // error text, empty when healthy
     state: int,        // 0 running, 1 exited, 2 failed
+    screen: image,     // the latest frame, empty until the first one arrives
+    live: bool,        // a session is attached to this tab
+    remote-width: int,
+    remote-height: int,
 }
 
 export component RdpView inherits Rectangle {
     in property <RdpTabState> info;
     callback reconnect();
     callback disconnect();
+    // Escape hatch for a server this client cannot handle: the system client
+    // then opens the desktop in its own window.
+    callback open-external();
+    // Pointer and keyboard, already in remote-desktop coordinates.
+    callback pointer-moved(int, int, int);      // x, y, button mask
+    callback pointer-pressed(int, int, int);    // x, y, button mask
+    callback pointer-released(int, int, int);   // x, y, button mask
+    callback pointer-cancelled();               // the gesture ended outside the tab
+    callback wheel(int, int, float, float);     // x, y, delta-x, delta-y in logical px
+    callback zoom(int, int, int);               // x, y, notches (negative = out)
+    callback key-text(string, bool, int);       // text, down, modifiers
+    callback key-special(int, bool);            // key id, down
+    // The pane's own size, in logical pixels, whenever it changes. The client
+    // asks the server for a desktop of exactly this size, so the frame fills
+    // the tab instead of being letterboxed inside it.
+    callback resize(int, int);
+
+    // Mirrors of the pane's own size. `changed` on a declared property is what
+    // reliably fires when the layout hands the tab a new size; watching
+    // `width` directly does not.
+    out property <length> pane-width: self.width;
+    out property <length> pane-height: self.height;
+
+    init => { root.report-size(); }
+    changed pane-width => { root.report-size(); }
+    changed pane-height => { root.report-size(); }
+
+    function report-size() {
+        // Zero during construction, and a one-pixel pane is not a desktop.
+        if (root.pane-width > 1px && root.pane-height > 1px) {
+            root.resize(round(root.pane-width / 1px), round(root.pane-height / 1px));
+        }
+    }
 
     background: Theme.term-bg;
 
-    card := Rectangle {
+    // Pane pixels per remote pixel, one scale per axis. The desktop is kept at
+    // the pane's size on the far side, so these are equal and 1:1 in steady
+    // state; they differ only while a resize is in flight, which is exactly
+    // when the frame is stretched to fill the pane instead of leaving bars.
+    //
+    // Only input mapping reads these: nothing on screen is sized from them.
+    // Binding an element's width to the desktop size fed the tab's width back
+    // into the layout, and the window grew a little on every frame.
+    property <float> sx: (self.width / 1px) / max(1.0, info.remote-width * 1.0);
+    property <float> sy: (self.height / 1px) / max(1.0, info.remote-height * 1.0);
+
+    // Notches already sent for the pinch in progress, so a gesture that keeps
+    // growing only sends what changed instead of repeating itself.
+    property <int> zoom-steps: 0;
+
+    function pinch-to(cx: float, cy: float, scale: float) {
+        // Roughly six notches for a doubling: enough to feel like zoom, little
+        // enough that a small pinch still registers as one notch.
+        let steps = round((scale - 1.0) * 6.0);
+        if (steps != root.zoom-steps) {
+            root.zoom(round(cx / root.sx), round(cy / root.sy),
+                      steps - root.zoom-steps);
+            root.zoom-steps = steps;
+        }
+    }
+
+    // ── The desktop ────────────────────────────────────────────────────────
+    // Shown as soon as the first frame arrives; until then the card below is
+    // what the tab has to say, so connecting is not a blank window.
+    if info.live && info.screen.width > 0 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000;
+        clip: true;
+
+        // Stretched, not letterboxed: a bar of window background on either side
+        // of the desktop is worse than the momentary squeeze of a frame drawn
+        // while the server is still switching resolution.
+        Image {
+            source: info.screen;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+        }
+
+        vp := Rectangle {
+            width: parent.width;
+            height: parent.height;
+
+            // Keyboard focus follows the click, like a real remote desktop.
+            keys := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                key-pressed(e) => {
+                    root.handle-key(e.text, true, e.modifiers);
+                    accept
+                }
+                key-released(e) => {
+                    root.handle-key(e.text, false, e.modifiers);
+                    accept
+                }
+            }
+
+            area := TouchArea {
+                width: parent.width;
+                height: parent.height;
+                // The client draws the remote pointer into the frame, at the
+                // remote position and scaled with it. Keeping the system arrow
+                // as well would show two cursors that drift apart once the
+                // desktop is scaled.
+                mouse-cursor: none;
+
+                function rx() -> int {
+                    return round((area.mouse-x / 1px) / root.sx);
+                }
+                function ry() -> int {
+                    return round((area.mouse-y / 1px) / root.sy);
+                }
+
+                // Hover movement has to come from `pointer-event`: `moved` is
+                // only emitted while a button is held down, which made the
+                // remote cursor sit still until something was dragged.
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) {
+                        // Focus follows the click, like a real remote desktop —
+                        // but only the click: taking focus on every move would
+                        // churn focus events hundreds of times a second.
+                        keys.focus();
+                        root.pointer-pressed(self.rx(), self.ry(), mask-for(e.button));
+                    } else if (e.kind == PointerEventKind.up) {
+                        root.pointer-released(self.rx(), self.ry(), mask-for(e.button));
+                    } else if (e.kind == PointerEventKind.move) {
+                        root.pointer-moved(self.rx(), self.ry(), 0);
+                    } else {
+                        // The pointer left the area while a button was held:
+                        // nothing will ever report the release, so drop it here
+                        // or the server keeps dragging.
+                        root.pointer-cancelled();
+                    }
+                }
+                scroll-event(e) => {
+                    // Raw deltas: a wheel sends whole notches, a trackpad
+                    // sends whatever the fingers did. The client adds them up,
+                    // which is also how it tells the two apart.
+                    root.wheel(self.rx(), self.ry(),
+                               (e.delta-x / 1px), (e.delta-y / 1px));
+                    accept
+                }
+
+                function mask-for(button: PointerEventButton) -> int {
+                    // Just the button bit. Whether it is a press or a release is
+                    // decided in Rust: mixing the two into one mask is what made
+                    // the server believe the button stayed down.
+                    if (button == PointerEventButton.left) {
+                        return 4096;    // LEFT_BUTTON
+                    }
+                    if (button == PointerEventButton.right) {
+                        return 8192;    // RIGHT_BUTTON
+                    }
+                    if (button == PointerEventButton.middle) {
+                        return 16384;   // MIDDLE_BUTTON
+                    }
+                    return 0;
+                }
+            }
+
+            // Pinch — a trackpad here, two fingers on a touch screen — zooms
+            // the remote. Ctrl+wheel is what desktop applications zoom with, so
+            // the gesture works on the far side without any support from the
+            // server. Last in the tree, so it sees the gesture before the
+            // touch area does.
+            pinch := ScaleRotateGestureHandler {
+                width: parent.width;
+                height: parent.height;
+                started => { root.zoom-steps = 0; }
+                updated => {
+                    root.pinch-to(pinch.center.x / 1px, pinch.center.y / 1px,
+                                  pinch.scale);
+                }
+            }
+        }
+    }
+
+    // ── The card ───────────────────────────────────────────────────────────
+    // Connecting, disconnected or broken: what the tab is attached to, who is
+    // logged on, and the one button that gets the desktop back.
+    if !info.live || info.screen.width == 0 : Rectangle {
         width: min(parent.width - 48px, 460px);
         // Hug the content: a card with an error line is taller than one that
         // only reports "running", instead of both reserving 220px and leaving
@@ -127,7 +309,7 @@ export component RdpView inherits Rectangle {
                 }
             }
 
-            // Exit code / launch error. Wraps, so a long FreeRDP hint stays
+            // Why the session ended. Wraps, so a long server message stays
             // readable instead of being cut off.
             if info.detail != "" : Text {
                 text: info.detail;
@@ -154,15 +336,55 @@ export component RdpView inherits Rectangle {
                     text: @tr("Disconnect");
                     clicked => { root.disconnect(); }
                 }
+                if info.state != 0 : GhostButton {
+                    width: 132px;
+                    text: @tr("Open in system client");
+                    clicked => { root.open-external(); }
+                }
             }
 
             Text {
-                text: @tr("The desktop opens in the system remote desktop window; closing this tab ends the session.");
+                text: @tr("The desktop is served by meatshell itself, rendered in this tab.");
                 font-size: Theme.fs-xs;
                 color: Theme.text-muted;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
+        }
+    }
+
+    // Keyboard: named keys travel as a small id (their scan code lives in Rust,
+    // next to the layout assumptions), everything else as text.
+    public function handle-key(text: string, down: bool, modifiers: KeyboardModifiers) {
+        if (text == Key.Return || text == "\n") { root.key-special(1, down); return; }
+        if (text == Key.Backspace) { root.key-special(2, down); return; }
+        if (text == Key.Tab) { root.key-special(3, down); return; }
+        if (text == Key.Escape) { root.key-special(4, down); return; }
+        if (text == Key.Delete) { root.key-special(5, down); return; }
+        if (text == Key.Insert) { root.key-special(6, down); return; }
+        if (text == Key.Home) { root.key-special(7, down); return; }
+        if (text == Key.End) { root.key-special(8, down); return; }
+        if (text == Key.PageUp) { root.key-special(9, down); return; }
+        if (text == Key.PageDown) { root.key-special(10, down); return; }
+        if (text == Key.LeftArrow) { root.key-special(11, down); return; }
+        if (text == Key.UpArrow) { root.key-special(12, down); return; }
+        if (text == Key.RightArrow) { root.key-special(13, down); return; }
+        if (text == Key.DownArrow) { root.key-special(14, down); return; }
+        if (text == " ") { root.key-special(15, down); return; }
+        if (text == Key.F1) { root.key-special(16, down); return; }
+        if (text == Key.F2) { root.key-special(17, down); return; }
+        if (text == Key.F3) { root.key-special(18, down); return; }
+        if (text == Key.F4) { root.key-special(19, down); return; }
+        if (text == Key.F5) { root.key-special(20, down); return; }
+        if (text == Key.F6) { root.key-special(21, down); return; }
+        if (text == Key.F7) { root.key-special(22, down); return; }
+        if (text == Key.F8) { root.key-special(23, down); return; }
+        if (text == Key.F9) { root.key-special(24, down); return; }
+        if (text == Key.F10) { root.key-special(25, down); return; }
+        if (text == Key.F11) { root.key-special(26, down); return; }
+        if (text == Key.F12) { root.key-special(27, down); return; }
+        if (text != "") {
+            root.key-text(text, down, (modifiers.control ? 1 : 0) + (modifiers.alt ? 2 : 0) + (modifiers.shift ? 4 : 0));
         }
     }
 }

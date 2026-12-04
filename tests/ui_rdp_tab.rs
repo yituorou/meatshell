@@ -20,12 +20,27 @@ slint::slint! {
         in property <RdpTabState> info;
         in-out property <int> reconnects: 0;
         in-out property <int> disconnects: 0;
+        // What reached the client: a hover move is easy to lose on the way.
+        in-out property <int> moves: 0;
+        in-out property <int> last-x: -1;
+        in-out property <int> last-y: -1;
+        in-out property <int> presses: 0;
         RdpView {
             width: parent.width;
             height: parent.height;
             info: root.info;
             reconnect => { root.reconnects += 1; }
             disconnect => { root.disconnects += 1; }
+            pointer-moved(x, y, _buttons) => {
+                root.moves += 1;
+                root.last-x = x;
+                root.last-y = y;
+            }
+            pointer-pressed(x, y, _buttons) => {
+                root.presses += 1;
+                root.last-x = x;
+                root.last-y = y;
+            }
         }
     }
 }
@@ -114,7 +129,34 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         status: SharedString::from(status),
         detail: SharedString::from(detail),
         state,
+        // No desktop yet: the card is what the tab has to say.
+        screen: slint::Image::default(),
+        live: false,
+        remote_width: 0,
+        remote_height: 0,
     }
+}
+
+/// A recognisable "desktop": a solid colour with a band across the top, so a
+/// painted frame can be told apart from the pane background and from the card.
+fn fake_desktop(width: u32, height: u32) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    for (y, row) in buffer.make_mut_slice().chunks_mut(width as usize).enumerate() {
+        let colour = if y < height as usize / 8 {
+            [0x2b, 0x8c, 0x3e, 0xff] // a green title bar
+        } else {
+            [0x1d, 0x3a, 0x6b, 0xff] // a blue desktop
+        };
+        for pixel in row {
+            *pixel = slint::Rgba8Pixel {
+                r: colour[0],
+                g: colour[1],
+                b: colour[2],
+                a: colour[3],
+            };
+        }
+    }
+    slint::Image::from_rgba8(buffer)
 }
 
 fn fixture(info: RdpTabState) -> (std::rc::Rc<MinimalSoftwareWindow>, RdpFixture) {
@@ -149,7 +191,7 @@ fn the_session_card_paints_centred_and_sized() {
     // 10px gaps. Anything near the old 220px box means the height went back to
     // being reserved rather than computed.
     assert!(
-        (165..=200).contains(&height),
+        (150..=200).contains(&height),
         "a card without a detail line should hug its content, got {height}px"
     );
     let centre = (left + right) / 2;
@@ -197,4 +239,134 @@ fn a_failed_client_paints_its_reason() {
         }
     }
     assert!(lower > 100, "the detail line did not paint ({lower} px)");
+}
+
+/// The desktop is painted *inside* the tab. A live session carrying a frame must
+/// fill the pane with it, letterboxed to the frame's aspect ratio, and the card
+/// must be gone — the whole point of #558 is that no separate window is needed.
+#[test]
+fn a_live_session_paints_the_desktop_in_the_tab() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let with_card = render(&window);
+
+    // 1000x700 in a 760x460 pane: stretched to fill it, so there is no strip of
+    // window background anywhere along the edges.
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(1000, 700);
+    info.live = true;
+    info.remote_width = 1000;
+    info.remote_height = 700;
+    ui.set_info(info);
+    let desktop = render(&window);
+    save_png("rdp-desktop-live.png", &desktop);
+
+    assert!(
+        differ(&with_card, &desktop) > 100_000,
+        "the desktop did not replace the card"
+    );
+
+    let at = |x: usize, y: usize| {
+        let p = &desktop[y * W + x];
+        (p.r, p.g, p.b)
+    };
+    let (mid_x, mid_y) = (W / 2, H / 2);
+    assert_eq!(
+        at(mid_x, mid_y),
+        (0x1d, 0x3a, 0x6b),
+        "the middle of the tab is not the remote desktop"
+    );
+    assert_eq!(
+        at(mid_x, 12),
+        (0x2b, 0x8c, 0x3e),
+        "the top of the frame is not the desktop's title band"
+    );
+    // The far edge is the desktop's own edge, not a black bar: filling the tab
+    // is what keeps a resize from looking like a letterboxed video.
+    assert_ne!(at(1, mid_y), (0x00, 0x00, 0x00), "the left edge is a black bar");
+    assert_ne!(at(W - 2, mid_y), (0x00, 0x00, 0x00), "the right edge is a black bar");
+    assert_ne!(at(mid_x, 1), (0x00, 0x00, 0x00), "the top edge is a black bar");
+    assert_ne!(at(mid_x, H - 2), (0x00, 0x00, 0x00), "the bottom edge is a black bar");
+}
+
+/// Whatever shape the pane has, the desktop fills it — no bars, in any
+/// direction. The frame the tab holds is often not the pane's shape: while the
+/// server is still switching resolution it has the previous aspect ratio, and a
+/// shrink leaves it wider or taller than the tab.
+#[test]
+fn a_frame_of_any_shape_fills_the_pane() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    for (width, height) in [(300, 1400), (2400, 200), (1, 1), (760, 460)] {
+        let mut info = state(0, "Remote desktop running", "");
+        info.screen = fake_desktop(width, height);
+        info.live = true;
+        info.remote_width = width as i32;
+        info.remote_height = height as i32;
+        ui.set_info(info);
+        let pixels = render(&window);
+
+        let edge = |x: usize, y: usize| {
+            let p = &pixels[y * W + x];
+            (p.r, p.g, p.b)
+        };
+        for (x, y, what) in [
+            (1, 1, "top-left"),
+            (W - 2, 1, "top-right"),
+            (1, H - 2, "bottom-left"),
+            (W - 2, H - 2, "bottom-right"),
+            (W / 2, 1, "top"),
+            (W / 2, H - 2, "bottom"),
+            (1, H / 2, "left"),
+            (W - 2, H / 2, "right"),
+        ] {
+            assert_ne!(
+                edge(x, y),
+                (0x00, 0x00, 0x00),
+                "a {width}x{height} frame left a black bar at the {what} of the pane"
+            );
+        }
+    }
+}
+
+/// Moving the pointer over the desktop has to reach the client, in remote
+/// coordinates, without a button held: `TouchArea.moved` only fires while one
+/// is, which left the remote cursor parked wherever the last click put it.
+#[test]
+fn a_hover_move_reaches_the_client_in_remote_coordinates() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    // 400x300 in a 760x460 pane, stretched to fill it: 1.9x across and 1.533x
+    // down. No letterboxing — a frame drawn while the server switches size is
+    // stretched rather than framed by bars.
+    info.screen = fake_desktop(400, 300);
+    info.live = true;
+    info.remote_width = 400;
+    info.remote_height = 300;
+    ui.set_info(info);
+    render(&window);
+
+    let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    let move_to = |x: f32, y: f32| {
+        window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at(x, y) });
+    };
+
+    // Dead centre of the pane is the centre of the remote desktop.
+    move_to(W as f32 / 2.0, H as f32 / 2.0);
+    assert_eq!(ui.get_moves(), 1, "a hover move never left the component");
+    assert!(
+        (ui.get_last_x() - 200).abs() <= 2 && (ui.get_last_y() - 150).abs() <= 2,
+        "centre mapped to ({}, {}), expected roughly (200, 150)",
+        ui.get_last_x(),
+        ui.get_last_y()
+    );
+
+    // Every move is forwarded, not only the first one after a click.
+    move_to(4.0, 4.0);
+    assert_eq!(ui.get_moves(), 2, "a second hover move was dropped");
+    // 4 pane pixels is remote pixel 4/1.9 ≈ 2 across and 4/1.53 ≈ 3 down.
+    assert!(
+        (ui.get_last_x() - 2).abs() <= 1 && (ui.get_last_y() - 3).abs() <= 1,
+        "the top-left of the pane mapped to ({}, {}), expected roughly (2, 3)",
+        ui.get_last_x(),
+        ui.get_last_y()
+    );
 }

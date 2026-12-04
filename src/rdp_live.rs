@@ -1,0 +1,1021 @@
+//! In-process RDP client (#558).
+//!
+//! Handing the session to an external client (`mstsc`, `xfreerdp`) means the
+//! desktop lives in someone else's window, so the tab can only show a card and
+//! the connection is one more window to manage. This module speaks RDP itself
+//! instead: IronRDP negotiates the session, decodes the graphics updates into an
+//! RGBA buffer, and the tab paints that buffer. Input travels back the same way.
+//!
+//! Everything here blocks and lives on its own thread: the UI thread only ever
+//! copies a frame out of a mutex and pushes encoded input into a channel, so a
+//! slow server cannot stall the window.
+
+use std::io::Write as _;
+use std::net::TcpStream;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+
+use ironrdp_blocking::Framed;
+use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
+use ironrdp_connector::{ClientConnector, ConnectionResult, Credentials, Sequence as _, State as _, Written};
+use ironrdp_pdu::WriteBuf;
+use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
+use ironrdp_dvc::DrdynvcClient;
+use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+use ironrdp_pdu::input::mouse::PointerFlags;
+use ironrdp_pdu::input::MousePdu;
+use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
+use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
+use ironrdp_session::image::DecodedImage;
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+
+use crate::i18n::t;
+
+/// How long a socket read may block before the worker looks for input again.
+/// A keystroke waits at most this long, and the server's own frames arrive well
+/// within it. Partial PDUs stay in the read buffer, so a timeout in the middle
+/// of one costs nothing but a wakeup.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// The handshake is a conversation with several round trips, so it gets the
+/// usual connect budget instead of the polling timeout above.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long to wait for the Display Control channel before deciding the server
+/// cannot resize: it opens right after the logon, so anything later is a server
+/// that will never offer it.
+const RESIZE_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Frames are pushed to the UI at most this often. A busy desktop sends dozens
+/// of updates per second; rebuilding a Slint image for each one would spend the
+/// whole frame budget on redundant copies.
+const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Everything needed to open a session.
+pub(crate) struct Config {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
+    pub(crate) domain: String,
+    pub(crate) password: String,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+}
+
+/// The decoded desktop, shared between the worker (writing) and the UI (reading
+/// one frame at a time).
+#[derive(Default)]
+pub(crate) struct Frame {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    /// Tightly packed RGBA, `width * height * 4` bytes.
+    pub(crate) pixels: Vec<u8>,
+    /// Bumped on every change, so the UI can skip a frame it already showed.
+    pub(crate) seq: u64,
+}
+
+/// What the worker reports back to the window.
+pub(crate) enum Event {
+    /// The session is up: the desktop size is known and frames will follow.
+    Connected { width: u16, height: u16 },
+    /// The server switched the desktop to a new size, so the tab has to scale
+    /// the frame differently from now on.
+    Resized { width: u16, height: u16 },
+    /// A new frame is in the shared buffer.
+    Frame,
+    /// The session could not be started, or ended with an error.
+    Failed(String),
+}
+
+/// Input the user produced in the tab, in remote desktop coordinates.
+pub(crate) enum Input {
+    Pointer { x: u16, y: u16, buttons: PointerFlags },
+    Wheel { x: u16, y: u16, units: i16, up: bool, horizontal: bool },
+    /// Ctrl + wheel, which is how every desktop application zooms: a pinch on
+    /// the trackpad becomes a gesture the far side already understands, with no
+    /// help from the server.
+    Zoom { x: u16, y: u16, units: i16, zoom_in: bool },
+    /// A key with a known scan code (`extended` covers arrows and the Ins/Del
+    /// block, which share codes with the numpad).
+    Scan { code: u8, extended: bool, down: bool },
+    /// Text with no useful scan code (CJK, accented letters, emoji input).
+    Text { ch: char, down: bool },
+    /// The tab changed size: ask the server for a desktop of exactly this size,
+    /// so the frame fills the tab instead of being letterboxed inside it.
+    Resize { width: u16, height: u16 },
+}
+
+/// A running session: shared frame buffer plus the input channel.
+pub(crate) struct Live {
+    pub(crate) frame: Arc<Mutex<Frame>>,
+    input: Sender<Input>,
+}
+
+impl Live {
+    pub(crate) fn send(&self, input: Input) {
+        // A closed channel means the worker is gone: typing into a dead session
+        // should do nothing, not panic.
+        let _ = self.input.send(input);
+    }
+
+}
+
+/// Start the session on its own thread and return the handle immediately.
+///
+/// `on_event` runs on that thread; the caller bounces into the UI event loop
+/// itself, because `Event::Frame` is only a nudge — the pixels are read from the
+/// shared buffer.
+pub(crate) fn connect(
+    config: Config,
+    frame: Arc<Mutex<Frame>>,
+    on_event: impl Fn(Event) + Send + 'static,
+) -> Live {
+    let (input, requests) = mpsc::channel();
+    let live = Live {
+        frame: Arc::clone(&frame),
+        input,
+    };
+    std::thread::Builder::new()
+        .name("rdp-session".to_string())
+        .spawn(move || run(config, &frame, requests, &on_event))
+        .expect("spawn the RDP session thread");
+    live
+}
+
+fn run(config: Config, frame: &Mutex<Frame>, requests: Receiver<Input>, on_event: &dyn Fn(Event)) {
+    let (result, framed) = match handshake(&config) {
+        Ok(opened) => opened,
+        Err(message) => {
+            tracing::warn!("rdp: {} — {message}", config.host);
+            on_event(Event::Failed(message));
+            return;
+        }
+    };
+
+    let (width, height) = (result.desktop_size.width, result.desktop_size.height);
+    {
+        let Ok(mut frame) = frame.lock() else {
+            return;
+        };
+        frame.width = width;
+        frame.height = height;
+        frame.pixels = vec![0; usize::from(width) * usize::from(height) * 4];
+        frame.seq = frame.seq.wrapping_add(1);
+    }
+    on_event(Event::Connected { width, height });
+
+    let image = DecodedImage::new(
+        ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+        width,
+        height,
+    );
+    // A resize makes the server start the connection sequence over from the
+    // capability exchange, so the factory that builds it is kept for the whole
+    // session.
+    let activation = ConnectionActivationFactory::new(
+        connector_config(&config),
+        result.io_channel_id,
+        result.user_channel_id,
+    );
+    if let Err(message) = session_loop(frame, on_event, result, framed, image, requests, activation) {
+        tracing::warn!("rdp: session with {} ended — {message}", config.host);
+        on_event(Event::Failed(message));
+    }
+}
+
+fn session_loop(
+    frame: &Mutex<Frame>,
+    on_event: &dyn Fn(Event),
+    result: ConnectionResult,
+    mut framed: Upgraded,
+    mut image: DecodedImage,
+    requests: Receiver<Input>,
+    activation: ConnectionActivationFactory,
+) -> Result<(), String> {
+    let mut stage = ActiveStageBuilder {
+        static_channels: result.static_channels,
+        user_channel_id: result.user_channel_id,
+        io_channel_id: result.io_channel_id,
+        message_channel_id: result.message_channel_id,
+        share_id: result.share_id,
+        compression_type: result.compression_type,
+        enable_server_pointer: result.enable_server_pointer,
+        pointer_software_rendering: result.pointer_software_rendering,
+    }
+    .build();
+
+    let mut last_push = std::time::Instant::now() - FRAME_INTERVAL;
+    let mut dirty = false;
+    let (io_channel_id, user_channel_id) = (activation.io_channel_id(), activation.user_channel_id());
+    // The size the tab wants, until the server has been told about it.
+    let mut wanted: Option<(u16, u16)> = None;
+    let mut wanted_at = std::time::Instant::now();
+    // The connection sequence the server restarted for a resize. Bitmap updates
+    // cannot be decoded until it has run to the end.
+    let mut reactivation: Option<ironrdp_connector::connection_activation::ConnectionActivationSequence> =
+        None;
+
+    loop {
+        // Input first: a keystroke typed now should not wait for the next frame.
+        // Everything queued is sent as one batch, so a drag does not turn into
+        // one TLS record per pixel.
+        let mut batch = Vec::new();
+        loop {
+            match requests.try_recv() {
+                Ok(input) => merge(&mut batch, input),
+                Err(TryRecvError::Empty) => break,
+                // The tab is gone; so is the session.
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+
+        // While the connection sequence is being renegotiated the share id the
+        // input is encoded with is no longer valid, so the batch waits it out.
+        if reactivation.is_some() {
+            batch.clear();
+        }
+
+        let mut events = Vec::new();
+        for input in batch {
+            match input {
+                Input::Resize { width, height } => {
+                    wanted = Some((width, height));
+                    wanted_at = std::time::Instant::now();
+                }
+                other => events.extend(encode(other, &mut stage, &mut image)),
+            }
+        }
+        if !events.is_empty() {
+            let outputs = stage
+                .process_fastpath_input(&mut image, &events)
+                .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
+            write_frames(outputs, &mut framed)?;
+            dirty |= copy_damage(&mut stage, &image, frame);
+        }
+
+        // The desktop follows the shape of the tab. The frame is not reallocated
+        // here: only the server's Deactivate All PDU, handled below, says that
+        // the new size actually took effect.
+        if let Some((width, height)) = wanted {
+            // The channel opens a moment after the logon, so a size asked for
+            // too early waits for it instead of being dropped.
+            if stage.display_control_ready() == Some(true) {
+                ask_for_size(&mut stage, &mut framed, width, height)?;
+                wanted = None;
+            } else if wanted_at.elapsed() >= RESIZE_GIVE_UP {
+                // No Display Control on this server: the desktop keeps the size
+                // it was opened at, and the tab scales it to fit.
+                tracing::info!("rdp: no display control here; the desktop keeps its own size");
+                wanted = None;
+            }
+        }
+
+        // Publish before waiting on the server. A pointer move is answered by
+        // the client itself — it composites the cursor into the image — so if
+        // the desktop is otherwise still there is no server traffic to ride on,
+        // and the cursor would not move until something else happened.
+        publish_if_due(on_event, &mut dirty, &mut last_push);
+
+        let (action, payload) = match framed.read_pdu() {
+            Ok(frame) => frame,
+            // Nothing to read yet: go back and drain input.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(error) => return Err(format!("{}: {error}", t("连接已中断", "the connection was lost"))),
+        };
+
+        if let Some(sequence) = reactivation.as_mut() {
+            let step = |sequence: &mut ironrdp_connector::connection_activation::ConnectionActivationSequence,
+                        input: &[u8],
+                        framed: &mut Upgraded|
+             -> Result<(), String> {
+                let mut buffer = WriteBuf::new();
+                let written = sequence.step(input, None, &mut buffer).map_err(|error| {
+                    format!(
+                        "{}: {error}",
+                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop")
+                    )
+                })?;
+                if let Written::Size(_) = written {
+                    framed.write_all(buffer.filled()).map_err(write_error)?;
+                }
+                Ok(())
+            };
+            step(sequence, &payload, &mut framed)?;
+            // Several steps of the sequence only write — the Synchronize, the
+            // control messages, the font list — so they are run right away
+            // instead of waiting for a PDU that would never come.
+            while sequence.next_pdu_hint().is_none() && !sequence.state().is_terminal() {
+                let mut buffer = WriteBuf::new();
+                let written = sequence.step(&[], None, &mut buffer).map_err(|error| {
+                    format!(
+                        "{}: {error}",
+                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop")
+                    )
+                })?;
+                if let Written::Size(_) = written {
+                    framed.write_all(buffer.filled()).map_err(write_error)?;
+                }
+            }
+            let state = sequence.connection_activation_state();
+            if let ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                enable_server_pointer,
+                pointer_software_rendering,
+                static_channel_chunk_size,
+                ..
+            } = state
+            {
+                let (width, height) = (desktop_size.width, desktop_size.height);
+                stage.reactivate(
+                    io_channel_id,
+                    user_channel_id,
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                );
+                resize_image(&mut image, frame, width, height);
+                reactivation = None;
+                tracing::debug!("rdp: desktop is now {width}x{height}");
+                // The geometry alone is announced: the buffer now holds the old
+                // picture stretched to the new shape, which is exactly what the
+                // tab was already showing, so there is nothing to push.
+                on_event(Event::Resized { width, height });
+            } else if sequence.connection_activation_state().is_terminal() {
+                // Redirection or an outright failure: the session cannot go on.
+                return Err(t("远程桌面要求重新连接", "the remote desktop asked for a new connection").to_string());
+            }
+            continue;
+        }
+
+        let outputs = stage
+            .process(&mut image, action, &payload, None)
+            .map_err(|error| format!("{}: {error:?}", t("无法解析远程画面", "cannot decode the remote screen")))?;
+
+        let mut terminated = false;
+        for output in &outputs {
+            match output {
+                ActiveStageOutput::ResponseFrame(frame) => {
+                    framed.write_all(frame).map_err(write_error)?;
+                }
+                // The server is about to redraw the desktop at the size that was
+                // asked for: this is the point where the local image has to
+                // change shape, before the first update of the new size arrives.
+                // The server is starting the connection sequence again — that
+                // is how a desktop resize is carried out. The new geometry only
+                // becomes known once the sequence finalizes.
+                ActiveStageOutput::DeactivateAll => {
+                    if reactivation.is_none() {
+                        reactivation = Some(activation.create());
+                    }
+                }
+                ActiveStageOutput::Terminate(_) => terminated = true,
+                _ => {}
+            }
+        }
+        dirty |= copy_damage(&mut stage, &image, frame);
+        publish_if_due(on_event, &mut dirty, &mut last_push);
+
+        if terminated {
+            return Ok(());
+        }
+    }
+}
+
+/// Ask the server for a desktop of exactly `width`×`height`.
+///
+/// The tab wants the desktop to fill it, and the only way to get that is for the
+/// far side to change resolution: scaling the frame to fit would either leave
+/// bars (letterboxing) or smear the picture. Nothing is reallocated here — the
+/// server may not honour the request, and `pending` is spent only when the
+/// acknowledgement arrives.
+///
+/// A server without the Display Control channel makes `encode_resize` return
+/// `None`; the tab then keeps showing the frame at its own size, scaled.
+fn ask_for_size(
+    stage: &mut ActiveStage,
+    framed: &mut Upgraded,
+    width: u16,
+    height: u16,
+) -> Result<bool, String> {
+    // Width must be even and both sides within 200..=8192; the server ignores a
+    // layout PDU that breaks that, so it is clamped here instead.
+    let (width, height) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
+    let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+        return Ok(false);
+    };
+    let Some(encoded) = stage.encode_resize(u32::from(width), u32::from(height), None, None) else {
+        return Ok(false);
+    };
+    let bytes = encoded.map_err(|error| {
+        format!("{}: {error}", t("无法调整远程桌面大小", "cannot resize the remote desktop"))
+    })?;
+    framed.write_all(&bytes).map_err(write_error)?;
+    tracing::debug!("rdp: asking for a {width}x{height} desktop");
+    Ok(true)
+}
+
+/// Give the decoded desktop and the shared frame the size the server switched
+/// to, carrying the picture that is on screen into the new geometry.
+///
+/// The buffer is not cleared: the server repaints after the switch, but its
+/// updates need not cover everything it thinks is unchanged, and every square
+/// it leaves alone would show as a black band — for a moment at best, for the
+/// rest of the session at worst. Stretching the old frame in, exactly the way
+/// the tab stretches it, means an unpainted area shows the desktop as it was
+/// instead of the inside of a letterbox.
+fn resize_image(image: &mut DecodedImage, frame: &Mutex<Frame>, width: u16, height: u16) {
+    *image = DecodedImage::new(
+        ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+        width,
+        height,
+    );
+    let Ok(mut frame) = frame.lock() else {
+        return;
+    };
+    let (old_width, old_height) = (usize::from(frame.width), usize::from(frame.height));
+    let (new_width, new_height) = (usize::from(width), usize::from(height));
+    let mut pixels = vec![0u8; new_width * new_height * 4];
+    let known = old_width > 0
+        && old_height > 0
+        && frame.pixels.len() >= old_width * old_height * 4
+        && new_width > 0
+        && new_height > 0;
+    if known {
+        let old = &frame.pixels;
+        // Nearest neighbour: this is one transitional frame, and a stretch of a
+        // stretch is not worth a resampling filter.
+        let column: Vec<usize> = (0..new_width).map(|x| x * old_width / new_width).collect();
+        for y in 0..new_height {
+            let source = (y * old_height / new_height) * old_width;
+            let row = &mut pixels[y * new_width * 4..(y + 1) * new_width * 4];
+            for (x, from) in column.iter().enumerate() {
+                let at = (source + from) * 4;
+                row[x * 4..x * 4 + 4].copy_from_slice(&old[at..at + 4]);
+            }
+        }
+    }
+    frame.width = width;
+    frame.height = height;
+    frame.pixels = pixels;
+    frame.seq = frame.seq.wrapping_add(1);
+}
+
+/// Tell the window there is something new to paint, at most once per interval.
+/// One push per interval is enough: the shared buffer already holds every
+/// update that arrived in the meantime, so a burst costs one repaint.
+fn publish_if_due(on_event: &dyn Fn(Event), dirty: &mut bool, last_push: &mut std::time::Instant) {
+    if *dirty && last_push.elapsed() >= FRAME_INTERVAL {
+        on_event(Event::Frame);
+        *last_push = std::time::Instant::now();
+        *dirty = false;
+    }
+}
+
+/// Fold one input into the batch waiting to be sent.
+///
+/// A plain move supersedes the move before it — the intermediate positions are
+/// already stale — but anything else keeps its place, because a click must
+/// still arrive after the move that placed it.
+fn merge(batch: &mut Vec<Input>, input: Input) {
+    if let Input::Resize { .. } = input {
+        // Only the newest size matters: dragging the window edge would
+        // otherwise queue one resolution change per pixel.
+        batch.retain(|queued| !matches!(queued, Input::Resize { .. }));
+        batch.push(input);
+        return;
+    }
+    let Input::Pointer { buttons, .. } = input else {
+        batch.push(input);
+        return;
+    };
+    let is_move = buttons.contains(PointerFlags::MOVE) && !buttons.contains(PointerFlags::DOWN);
+    if is_move {
+        if let Some(Input::Pointer { buttons: previous, .. }) = batch.last() {
+            if previous.contains(PointerFlags::MOVE) && !previous.contains(PointerFlags::DOWN) {
+                *batch.last_mut().expect("just matched") = input;
+                return;
+            }
+        }
+    }
+    batch.push(input);
+}
+
+/// Turn one UI input into the wire events the session understands. Pointer
+/// moves also update the client-side pointer sprite, hence the `&mut image`.
+fn encode(input: Input, stage: &mut ActiveStage, image: &mut DecodedImage) -> Vec<FastPathInputEvent> {
+    match input {
+        Input::Pointer { x, y, buttons } => {
+            stage.update_mouse_pos(x, y);
+            let _ = image;
+            vec![FastPathInputEvent::MouseEvent(MousePdu {
+                // The caller decides: MOVE for a move, DOWN for a press, neither
+                // for a release. Forcing MOVE here made every "up" a move.
+                flags: buttons,
+                number_of_wheel_rotation_units: 0,
+                x_position: x,
+                y_position: y,
+            })]
+        }
+        Input::Wheel { x, y, units, up, horizontal } => vec![FastPathInputEvent::MouseEvent(MousePdu {
+            flags: if horizontal {
+                PointerFlags::HORIZONTAL_WHEEL
+            } else {
+                PointerFlags::VERTICAL_WHEEL
+            } | if up {
+                PointerFlags::empty()
+            } else {
+                PointerFlags::WHEEL_NEGATIVE
+            },
+            number_of_wheel_rotation_units: units,
+            x_position: x,
+            y_position: y,
+        })],
+        Input::Zoom { x, y, units, zoom_in } => {
+            let wheel = FastPathInputEvent::MouseEvent(MousePdu {
+                flags: PointerFlags::VERTICAL_WHEEL
+                    | if zoom_in {
+                        PointerFlags::empty()
+                    } else {
+                        PointerFlags::WHEEL_NEGATIVE
+                    },
+                number_of_wheel_rotation_units: units,
+                x_position: x,
+                y_position: y,
+            });
+            // Control down, the wheel, Control up: one pinch reads as one
+            // Ctrl+wheel burst, and the modifier is never left held down if the
+            // gesture stops mid-way. 0x1D is the physical Control scan code.
+            vec![
+                FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1D),
+                wheel,
+                FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1D),
+            ]
+        }
+        Input::Scan { code, extended, down } => {
+            let mut flags = KeyboardFlags::empty();
+            if extended {
+                flags |= KeyboardFlags::EXTENDED;
+            }
+            if !down {
+                flags |= KeyboardFlags::RELEASE;
+            }
+            vec![FastPathInputEvent::KeyboardEvent(flags, code)]
+        }
+        Input::Text { ch, down } => {
+            let Ok(code) = u16::try_from(u32::from(ch)) else {
+                return Vec::new();
+            };
+            let mut flags = KeyboardFlags::empty();
+            if !down {
+                flags |= KeyboardFlags::RELEASE;
+            }
+            vec![FastPathInputEvent::UnicodeKeyboardEvent(flags, code)]
+        }
+        // A resize is not an input event: it rides the Display Control channel,
+        // which the session loop handles before this point.
+        Input::Resize { .. } => Vec::new(),
+    }
+}
+
+fn write_frames(outputs: Vec<ActiveStageOutput>, framed: &mut Upgraded) -> Result<(), String> {
+    for output in outputs {
+        if let ActiveStageOutput::ResponseFrame(frame) = output {
+            framed.write_all(&frame).map_err(write_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_error(error: std::io::Error) -> String {
+    format!("{}: {error}", t("无法写入远程连接", "cannot write to the connection"))
+}
+
+/// Refresh the shared buffer for whatever the last call changed.
+fn copy_damage(stage: &mut ActiveStage, image: &DecodedImage, frame: &Mutex<Frame>) -> bool {
+    let damaged = stage.take_damage_regions();
+    if damaged.is_empty() {
+        return false;
+    }
+    let Ok(mut frame) = frame.lock() else {
+        return false;
+    };
+    if frame.width != image.width() || frame.height != image.height() {
+        return false;
+    }
+    for rect in &damaged {
+        blit(image, rect, &mut frame.pixels);
+    }
+    frame.seq = frame.seq.wrapping_add(1);
+    true
+}
+
+/// Copy one damaged rectangle out of the session image into the RGBA buffer.
+///
+/// `DecodedImage` keeps the whole screen with its own stride, so a rectangle's
+/// rows are not contiguous with each other.
+fn blit(image: &DecodedImage, rect: &InclusiveRectangle, out: &mut [u8]) {
+    let stride = image.stride();
+    let row = usize::from(rect.width()) * image.bytes_per_pixel();
+    let left = usize::from(rect.left) * image.bytes_per_pixel();
+    let top = usize::from(rect.top);
+    for y in 0..usize::from(rect.height()) {
+        let from = (top + y) * stride + left;
+        let to = (top + y) * usize::from(image.width()) * 4 + left;
+        if from + row > image.data().len() || to + row > out.len() {
+            return;
+        }
+        out[to..to + row].copy_from_slice(&image.data()[from..from + row]);
+    }
+}
+
+fn connector_config(config: &Config) -> ironrdp_connector::Config {
+    ironrdp_connector::Config {
+        desktop_size: ironrdp_connector::DesktopSize {
+            width: config.width,
+            height: config.height,
+        },
+        monitor_layout: None,
+        desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_extended_layout: None,
+        relative_mouse_input: false,
+        // TLS and NLA are both advertised, so a Windows server picks NLA while
+        // xrdp (which has no NLA) still gets TLS. Standard RDP security is not
+        // implemented by IronRDP, so it is not advertised either.
+        enable_tls: true,
+        enable_credssp: true,
+        enable_standard_rdp_security: false,
+        credentials: Credentials::UsernamePassword {
+            username: config.user.clone(),
+            password: config.password.clone(),
+        },
+        domain: if config.domain.is_empty() {
+            None
+        } else {
+            Some(config.domain.clone())
+        },
+        client_build: 0,
+        client_name: "meatshell".to_owned(),
+        keyboard_type: KeyboardType::IBM_ENHANCED,
+        keyboard_subtype: 0,
+        keyboard_functional_keys_count: 12,
+        keyboard_layout: 0,
+        connection_type: ConnectionType::Lan,
+        ime_file_name: String::new(),
+        bitmap: None,
+        dig_product_id: String::new(),
+        client_dir: String::new(),
+        alternate_shell: String::new(),
+        work_dir: String::new(),
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::SUPPORTED,
+        platform: platform(),
+        hardware_id: None,
+        request_data: None,
+        // Servers without NLA (xrdp among them) never see the password during
+        // the handshake: they fall back to their own login window and the tab
+        // would open onto a form nobody filled in. The flag makes the client
+        // info carry the credentials, which is what a saved-password client
+        // does.
+        autologon: true,
+        enable_audio_playback: false,
+        enable_audio_capture: false,
+        performance_flags: PerformanceFlags::default(),
+        license_cache: None,
+        timezone_info: TimezoneInfo::default(),
+        // Bulk compression stays off: xrdp's compressed stream does not survive
+        // IronRDP's decompressor today, and the bandwidth only matters on a
+        // slow link.
+        compression_type: None::<CompressionType>,
+        enable_server_pointer: true,
+        pointer_software_rendering: true,
+        multitransport_flags: None,
+        support_dyn_vc_gfx_protocol: false,
+    }
+}
+
+fn platform() -> MajorPlatformType {
+    if cfg!(windows) {
+        MajorPlatformType::WINDOWS
+    } else if cfg!(target_os = "macos") {
+        MajorPlatformType::MACINTOSH
+    } else {
+        MajorPlatformType::UNIX
+    }
+}
+
+type Upgraded = Framed<tokio_rustls::rustls::StreamOwned<tokio_rustls::rustls::ClientConnection, TcpStream>>;
+
+fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
+    use std::net::ToSocketAddrs as _;
+
+    let address = (config.host.as_str(), config.port)
+        .to_socket_addrs()
+        .map_err(|error| format!("{}: {error}", t("无法解析主机", "cannot resolve the host")))?
+        .next()
+        .ok_or_else(|| t("主机没有可用地址", "the host has no usable address").to_string())?;
+
+    let tcp = TcpStream::connect(address)
+        .map_err(|error| format!("{}: {error}", t("无法连接远程桌面", "cannot reach the remote desktop")))?;
+    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+        .map_err(|error| format!("{}: {error}", t("无法设置读超时", "cannot set the read timeout")))?;
+    let _ = tcp.set_nodelay(true);
+    // A second handle on the same socket: the handshake needs a generous read
+    // timeout, the session loop wants a short one, and the stream itself is
+    // owned by the TLS wrapper by then.
+    let ctl = tcp
+        .try_clone()
+        .map_err(|error| format!("{}: {error}", t("无法复制套接字", "cannot clone the socket")))?;
+    let client_addr = tcp
+        .local_addr()
+        .map_err(|error| format!("{}: {error}", t("无法读取本地地址", "cannot read the local address")))?;
+
+    let mut framed = Framed::new(tcp);
+    // The Display Control channel is what lets the desktop be resized to the
+    // tab, instead of connecting at one fixed size and being letterboxed
+    // whenever the window has another shape. It rides on the dynamic channel
+    // multiplexer, which has to be registered as a static channel of its own.
+    let dynamic = DrdynvcClient::new()
+        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    let mut connector = ClientConnector::new(connector_config(config), client_addr)
+        .with_static_channel(dynamic);
+    let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector)
+        .map_err(|error| format!("{}: {error}", t("握手失败", "the handshake failed")))?;
+
+    let stream = framed.into_inner_no_leftover();
+    let (stream, server_public_key) = upgrade_tls(stream, &config.host)?;
+    let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
+    let mut framed = Framed::new(stream);
+
+    let mut network_client = HttpNetworkClient;
+    let result = ironrdp_blocking::connect_finalize(
+        upgraded,
+        connector,
+        &mut framed,
+        &mut network_client,
+        config.host.clone().into(),
+        server_public_key,
+        None,
+    )
+    .map_err(|error| format!("{}: {error}", t("登录远程桌面失败", "logging on to the remote desktop failed")))?
+    .into_connected()
+    .map_err(|error| format!("{}: {error}", t("服务器要求重定向", "the server asked for a redirection")))?;
+
+    // From here on the worker polls: short reads, then look for input.
+    let _ = ctl.set_read_timeout(Some(READ_TIMEOUT));
+
+    Ok((result, framed))
+}
+
+fn upgrade_tls(
+    stream: TcpStream,
+    host: &str,
+) -> Result<
+    (
+        tokio_rustls::rustls::StreamOwned<tokio_rustls::rustls::ClientConnection, TcpStream>,
+        Vec<u8>,
+    ),
+    String,
+> {
+    use tokio_rustls::rustls;
+
+    // Two crypto providers are in the dependency tree (`ring` for the SSH stack,
+    // `aws-lc-rs` for HTTP), so rustls refuses to pick one on its own. `ring` is
+    // already built and linked, which keeps the binary free of a second crypto
+    // library.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // The certificate is not what protects the logon here: CredSSP proves the
+    // server's public key, and xrdp ships a self-signed certificate anyway. This
+    // is the same `cert:ignore` policy the FreeRDP command line already uses.
+    let mut client = rustls::client::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
+        .with_no_client_auth();
+    // CredSSP does not support TLS resumption (MS-CSSP 3.1.5).
+    client.resumption = rustls::client::Resumption::disabled();
+
+    let name = host
+        .to_string()
+        .try_into()
+        .map_err(|_| format!("{}: {host}", t("主机名无效", "invalid host name")))?;
+    let connection = rustls::ClientConnection::new(Arc::new(client), name)
+        .map_err(|error| format!("{}: {error}", t("TLS 初始化失败", "TLS setup failed")))?;
+    let mut tls = rustls::StreamOwned::new(connection, stream);
+    tls.flush()
+        .map_err(|error| format!("{}: {error}", t("TLS 握手失败", "the TLS handshake failed")))?;
+
+    let certificate = tls
+        .conn
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| t("服务器没有提供证书", "the server presented no certificate").to_string())?;
+    let public_key = server_public_key(certificate)?;
+    Ok((tls, public_key))
+}
+
+fn server_public_key(certificate: &[u8]) -> Result<Vec<u8>, String> {
+    use x509_cert::der::Decode as _;
+
+    let certificate = x509_cert::Certificate::from_der(certificate)
+        .map_err(|error| format!("{}: {error}", t("无法解析服务器证书", "cannot parse the server certificate")))?;
+    certificate
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key
+        .as_bytes()
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| t("证书公钥无效", "the certificate key is malformed").to_string())
+}
+
+/// CredSSP asks the client to post its tokens over HTTP(S) — that is how NLA
+/// talks to a Windows logon server. `ureq` is already in the tree for release
+/// checks, so no second HTTP stack is needed.
+struct HttpNetworkClient;
+
+impl sspi::network_client::NetworkClient for HttpNetworkClient {
+    fn send(&self, request: &sspi::generator::NetworkRequest) -> sspi::Result<Vec<u8>> {
+        use sspi::network_client::NetworkProtocol;
+
+        let response = match request.protocol {
+            NetworkProtocol::Http | NetworkProtocol::Https => {
+                let response = ureq::post(request.url.as_str())
+                    .set("Content-Type", "application/sspi-kerberos")
+                    .send_bytes(&request.data)
+                    .map_err(|error| {
+                        sspi::Error::new(
+                            sspi::ErrorKind::InternalError,
+                            format!("HTTP request failed: {error}"),
+                        )
+                    })?;
+                let mut body = Vec::new();
+                use std::io::Read as _;
+                response
+                    .into_reader()
+                    .take(1 << 20)
+                    .read_to_end(&mut body)
+                    .map_err(|error| {
+                        sspi::Error::new(
+                            sspi::ErrorKind::InternalError,
+                            format!("cannot read the response: {error}"),
+                        )
+                    })?;
+                body
+            }
+            other => {
+                return Err(sspi::Error::new(
+                    sspi::ErrorKind::InternalError,
+                    format!("{other:?} transport is not supported"),
+                ));
+            }
+        };
+        Ok(response)
+    }
+}
+
+#[derive(Debug)]
+struct AcceptAnyCertificate;
+
+impl tokio_rustls::rustls::client::danger::ServerCertVerifier for AcceptAnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _: &[tokio_rustls::rustls::pki_types::CertificateDer<'_>],
+        _: &tokio_rustls::rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: tokio_rustls::rustls::pki_types::UnixTime,
+    ) -> Result<tokio_rustls::rustls::client::danger::ServerCertVerified, tokio_rustls::rustls::Error> {
+        Ok(tokio_rustls::rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error>
+    {
+        Ok(tokio_rustls::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error>
+    {
+        Ok(tokio_rustls::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<tokio_rustls::rustls::SignatureScheme> {
+        use tokio_rustls::rustls::SignatureScheme;
+        vec![
+            SignatureScheme::RSA_PKCS1_SHA1,
+            SignatureScheme::ECDSA_SHA1_Legacy,
+            SignatureScheme::RSA_PKCS1_SHA256,
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::RSA_PKCS1_SHA384,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::RSA_PKCS1_SHA512,
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::RSA_PSS_SHA384,
+            SignatureScheme::RSA_PSS_SHA512,
+            SignatureScheme::ED25519,
+            SignatureScheme::ED448,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame_of(width: u16, height: u16, pixel: [u8; 4]) -> Mutex<Frame> {
+        let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+        for _ in 0..usize::from(width) * usize::from(height) {
+            pixels.extend_from_slice(&pixel);
+        }
+        Mutex::new(Frame {
+            width,
+            height,
+            pixels,
+            seq: 1,
+        })
+    }
+
+    /// A switched resolution must carry the picture across, not clear it: the
+    /// server only repaints what it believes changed, so a blank buffer shows
+    /// up as black bars around — or inside — the desktop.
+    #[test]
+    fn a_resize_carries_the_picture_instead_of_blanking_it() {
+        let frame = frame_of(4, 2, [0x1d, 0x3a, 0x6b, 0xff]);
+        let mut image = DecodedImage::new(
+            ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+            4,
+            2,
+        );
+        resize_image(&mut image, &frame, 9, 5);
+
+        let frame = frame.lock().unwrap();
+        assert_eq!((frame.width, frame.height), (9, 5));
+        assert_eq!(frame.pixels.len(), 9 * 5 * 4);
+        assert_eq!((image.width(), image.height()), (9, 5));
+        assert!(
+            frame.pixels.chunks_exact(4).all(|p| p == [0x1d, 0x3a, 0x6b, 0xff]),
+            "the new frame was cleared to black instead of being stretched"
+        );
+    }
+
+    /// Both directions, and a shrink as well as a grow: the tab stretches the
+    /// frame to whatever the pane is, so any size the server reports has to be
+    /// usable the moment it is announced.
+    #[test]
+    fn a_resize_keeps_the_picture_when_the_desktop_gets_smaller() {
+        let frame = frame_of(40, 30, [0x2b, 0x8c, 0x3e, 0xff]);
+        let mut image = DecodedImage::new(
+            ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+            40,
+            30,
+        );
+        resize_image(&mut image, &frame, 7, 3);
+
+        let frame = frame.lock().unwrap();
+        assert_eq!((frame.width, frame.height), (7, 3));
+        assert!(frame
+            .pixels
+            .chunks_exact(4)
+            .all(|p| p == [0x2b, 0x8c, 0x3e, 0xff]));
+    }
+
+    /// Nothing on screen yet (a resize before the first paint): there is no
+    /// picture to carry, and the buffer still has to match the new geometry —
+    /// otherwise `copy_damage` refuses every update that follows.
+    #[test]
+    fn a_resize_before_the_first_frame_still_fits_the_new_geometry() {
+        let frame = Mutex::new(Frame::default());
+        let mut image = DecodedImage::new(
+            ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+            1,
+            1,
+        );
+        resize_image(&mut image, &frame, 6, 4);
+
+        let frame = frame.lock().unwrap();
+        assert_eq!((frame.width, frame.height), (6, 4));
+        assert_eq!(frame.pixels.len(), 6 * 4 * 4);
+    }
+}

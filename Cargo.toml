@@ -7,7 +7,9 @@ description = "A lightweight FinalShell-style SSH/terminal client written in Rus
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/your/meatshell"
 readme = "README.md"
-rust-version = "1.88"
+# 1.94 is IronRDP's floor: the in-app RDP client (#558) links it in, and the
+# 1.88-era releases render compressed bitmaps incorrectly.
+rust-version = "1.94"
 
 [package.metadata.deb]
 extended-description = "MeatShell is a cross-platform terminal client written in Rust and Slint."
@@ -68,8 +70,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-ut
 # backend (no aws-lc-rs C build); `des` keeps the legacy 3DES-CBC fallback for
 # old servers and network gear (#172). ssh-key must match
 # russh's exact pin.
-russh = { version = "0.61", default-features = false, features = ["flate2", "ring", "rsa", "des"] }
-ssh-key = "=0.7.0-rc.10"
+russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa", "des"] }
+ssh-key = "=0.7.0-rc.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.8"
@@ -145,6 +147,26 @@ tar = "0.4"
 # and the embedded PNG window icon on Linux. On Windows the icon comes from the
 # .ico embedded by winresource at link time; on macOS from the app bundle.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+
+# RDP spoken in-process (#558): the desktop is decoded into an RGBA buffer the
+# tab paints, instead of being handed to mstsc / FreeRDP in its own window.
+# IronRDP is the Devolutions pure-Rust implementation; `-blocking` wraps its
+# state machines for a synchronous worker thread, and `sspi` is only there for
+# NLA (CredSSP) on Windows servers.
+ironrdp-blocking = "0.12"
+ironrdp-connector = "0.12"
+# Display Control: lets the remote desktop adopt the tab's size instead of
+# staying at whatever resolution the connection was opened with.
+ironrdp-displaycontrol = "0.10"
+ironrdp-dvc = "0.10"
+ironrdp-graphics = "0.11"
+ironrdp-pdu = "0.11"
+ironrdp-session = "0.13"
+sspi = "0.23"
+# TLS for the RDP transport, and the X.509 parse that hands CredSSP the server's
+# public key. `rustls` matches the one `ureq` already uses, so no OpenSSL.
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
 # X11 DISPLAY parsing and .Xauthority lookup for SSH X11 forwarding (matches the
 # 0.13.x version already in the dependency tree via winit/x11rb).

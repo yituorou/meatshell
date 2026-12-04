@@ -21,10 +21,10 @@ use anyhow::{anyhow, Context, Result};
 use futures::stream::{FuturesUnordered, StreamExt};
 use russh::client::{self, Handler};
 use russh::keys::key::PrivateKeyWithHashAlg;
+use russh::keys::PublicKeyOrCertificate;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use ssh_key::PublicKey;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::config::{AuthMethod, Session};
@@ -4131,13 +4131,23 @@ impl Handler for SftpClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        // Certificates cannot be matched against known_hosts; see the client
+        // handler for the same decision.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
+            tracing::warn!(
+                host = %self.host,
+                port = self.port,
+                "SSH server presented a host certificate; only plain host keys are supported"
+            );
+            return Ok(false);
+        };
         Ok(
             crate::ssh::verify_host_key(
                 &self.host,
                 self.port,
-                server_public_key,
+                key,
                 &self.events,
                 &self.host_key_wait,
             )
