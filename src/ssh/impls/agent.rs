@@ -639,16 +639,16 @@ mod tests {
         async fn auth_publickey_offered(
             &mut self,
             _: &str,
-            key: &ssh_key::PublicKey,
+            key: russh::server::PublicKeyOffer<'_>,
         ) -> std::result::Result<russh::server::Auth, Self::Error> {
-            Ok(self.verdict(key))
+            Ok(self.verdict(key.public_key))
         }
         async fn auth_publickey(
             &mut self,
             _: &str,
-            key: &ssh_key::PublicKey,
+            key: russh::server::VerifiedPublicKey<'_>,
         ) -> std::result::Result<russh::server::Auth, Self::Error> {
-            Ok(self.verdict(key))
+            Ok(self.verdict(key.public_key))
         }
     }
 
@@ -666,7 +666,10 @@ mod tests {
 
     impl russh::client::Handler for TestClient {
         type Error = russh::Error;
-        async fn check_server_key(&mut self, _: &ssh_key::PublicKey) -> std::result::Result<bool, Self::Error> {
+        async fn check_server_key(
+            &mut self,
+            _: &russh::keys::PublicKeyOrCertificate,
+        ) -> std::result::Result<bool, Self::Error> {
             Ok(true)
         }
     }

@@ -556,6 +556,12 @@ export component AppWindow inherits Window {
     in property <bool> net-show-selector;   // only on a live session tab
     in property <[DiskInfo]> disks;         // active tab's filesystem usage
     in property <string> app-version;       // from Rust: env!("CARGO_PKG_VERSION")
+    // A remote desktop has no CPU/memory/disk figures to show — nothing on the
+    // far side to ask — so the panel switches to the session's own telemetry.
+    in property <bool> remote-session: false;
+    in property <string> session-resolution;   // e.g. "1374 × 1040"
+    in property <string> session-fps;          // e.g. "58 fps"
+    in property <string> net-top-label;        // names the top graph when it is not the server NIC
     callback select-net-iface(string);
 
     // --- Top-right popups --------------------------------------------------
@@ -1275,11 +1281,22 @@ export component AppWindow inherits Window {
     callback panel-extent-drag(int /* panel index */, float /* pos */);
     in-out property <string> active-tab-id: "welcome";
     in property <[TerminalState]> terminals;
-    // RDP tabs (#558): the card each rdp-* tab shows. The desktop itself is a
-    // native window of the system client; this model only carries its state.
+    // RDP tabs (#558): one row per rdp-* tab, carrying both the card and the
+    // latest decoded frame, so the desktop is painted inside the tab.
     in property <[RdpTabState]> rdp-tabs;
     callback rdp-reconnect(string /* tab-id */);
     callback rdp-disconnect(string /* tab-id */);
+    callback rdp-external(string /* tab-id */);
+    callback rdp-pointer-moved(string, int /* x */, int /* y */, int /* buttons */);
+    callback rdp-pointer-pressed(string, int, int, int);
+    callback rdp-pointer-released(string, int, int, int);
+    callback rdp-pointer-cancelled(string);
+    callback rdp-wheel(string, int, int, float /* delta-x */, float /* delta-y */);
+    callback rdp-zoom(string, int, int, int /* notches */);
+    // The pane's size in logical pixels: the session resizes the desktop to it.
+    callback rdp-resize(string, int, int);
+    callback rdp-key-text(string, string /* text */, bool /* down */, int /* modifiers */);
+    callback rdp-key-special(string, int /* key id */, bool /* down */);
 
     // --- Dialog state ------------------------------------------------------
     in-out property <bool> dialog-open: false;
@@ -2300,6 +2317,10 @@ export component AppWindow inherits Window {
                 net-ifaces: root.net-ifaces;
                 net-selected: root.net-selected;
                 net-show-selector: root.net-show-selector;
+                net-top-label: root.net-top-label;
+                remote-session: root.remote-session;
+                session-resolution: root.session-resolution;
+                session-fps: root.session-fps;
                 disks: root.disks;
                 system-info-available: root.system-info-available;
                 proc-available: root.proc-available;
@@ -2944,6 +2965,16 @@ export component AppWindow inherits Window {
                         info: rdp;
                         reconnect => { root.rdp-reconnect(rdp.id); }
                         disconnect => { root.rdp-disconnect(rdp.id); }
+                        open-external => { root.rdp-external(rdp.id); }
+                        pointer-moved(x, y, buttons) => { root.rdp-pointer-moved(rdp.id, x, y, buttons); }
+                        pointer-pressed(x, y, buttons) => { root.rdp-pointer-pressed(rdp.id, x, y, buttons); }
+                        pointer-released(x, y, buttons) => { root.rdp-pointer-released(rdp.id, x, y, buttons); }
+                        pointer-cancelled => { root.rdp-pointer-cancelled(rdp.id); }
+                        wheel(x, y, dx, dy) => { root.rdp-wheel(rdp.id, x, y, dx, dy); }
+                        zoom(x, y, notches) => { root.rdp-zoom(rdp.id, x, y, notches); }
+                        resize(w, h) => { root.rdp-resize(rdp.id, w, h); }
+                        key-text(text, down, modifiers) => { root.rdp-key-text(rdp.id, text, down, modifiers); }
+                        key-special(id, down) => { root.rdp-key-special(rdp.id, id, down); }
                     }
 
                     // Windows may show the terminal model being reconstructed when
@@ -3153,6 +3184,10 @@ export component AppWindow inherits Window {
                     net-ifaces: root.net-ifaces;
                     net-selected: root.net-selected;
                     net-show-selector: root.net-show-selector;
+                    net-top-label: root.net-top-label;
+                    remote-session: root.remote-session;
+                    session-resolution: root.session-resolution;
+                    session-fps: root.session-fps;
                     disks: root.disks;
                     system-info-available: root.system-info-available;
                     proc-available: root.proc-available;

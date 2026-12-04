@@ -8,12 +8,27 @@ use std::sync::mpsc;
 /// earlier run under a reused pid. This is a unix-socket path on unix and a
 /// TCP port-file path on Windows (see `single_instance` module docs).
 fn temp_socket_path(test_name: &str) -> std::path::PathBuf {
+    // A unix socket path cannot exceed `sun_path`: 104 bytes on macOS, 108 on
+    // Linux. macOS hands out a TMPDIR under `/var/folders/…` that is already
+    // 49 bytes long, so a readable endpoint name pushed the path to 127 and
+    // every one of these tests died in `acquire` with "path must be shorter
+    // than SUN_LEN" — the failure was in the name, not in the code under test.
+    // The name is folded into a hash instead: still one endpoint per test, but
+    // a constant width whatever the test is called.
     let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("meatshell-si-{n}"));
+    let dir = std::env::temp_dir().join(format!("msi-{n}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("ipc-{test_name}.sock"));
+    let path = dir.join(format!("{:016x}.sock", fold(test_name)));
     let _ = std::fs::remove_file(&path);
     path
+}
+
+/// FNV-1a. The only thing asked of it is that it give the same endpoint name on
+/// every run and a different one per test.
+fn fold(name: &str) -> u64 {
+    name.as_bytes().iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 #[test]

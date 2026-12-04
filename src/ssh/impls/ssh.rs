@@ -19,7 +19,9 @@ use rand::RngCore as _;
 use russh::client::{self, Handle, Handler, Msg};
 use russh::keys::key::PrivateKeyWithHashAlg;
 use russh::keys::{decode_secret_key, load_secret_key, PrivateKey};
-use russh::{Channel, ChannelId, ChannelMsg, Disconnect};
+use russh::keys::PublicKeyOrCertificate;
+use russh::client::ChannelOpenHandle;
+use russh::{Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect};
 use ssh_key::{HashAlg, PublicKey};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -4151,12 +4153,24 @@ impl Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        // A host certificate carries the server's key inside a CA-signed blob.
+        // There is nothing in known_hosts to compare it against, and trusting the
+        // chain instead would silently downgrade host verification, so it is
+        // refused with a message rather than accepted.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
+            tracing::warn!(
+                host = %self.host,
+                port = self.port,
+                "SSH server presented a host certificate; only plain host keys are supported"
+            );
+            return Ok(false);
+        };
         Ok(verify_host_key(
             &self.host,
             self.port,
-            server_public_key,
+            key,
             &self.events,
             &self.host_key_wait,
         )
@@ -4182,6 +4196,7 @@ impl Handler for ClientHandler {
         connected_port: u32,
         _originator_address: &str,
         _originator_port: u32,
+        reply: ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         let target = self
@@ -4190,6 +4205,15 @@ impl Handler for ClientHandler {
             .unwrap()
             .get(&connected_port)
             .cloned();
+        // Nothing to splice into: refuse instead of leaving the server waiting.
+        if target.is_none() {
+            reply
+                .reject(ChannelOpenFailure::ConnectFailed)
+                .await;
+            tracing::warn!("forwarded-tcpip on {connected_address}:{connected_port} with no mapping");
+            return Ok(());
+        }
+        reply.accept().await;
         let events = self.events.clone();
         let bind = connected_address.to_string();
         tokio::spawn(async move {
@@ -4217,6 +4241,7 @@ impl Handler for ClientHandler {
         channel: Channel<Msg>,
         _originator_address: &str,
         _originator_port: u32,
+        reply: ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> std::result::Result<(), Self::Error> {
         let auth = if self.x11_state.active.load(Ordering::Acquire) {
@@ -4230,11 +4255,12 @@ impl Handler for ClientHandler {
                 self.host,
                 self.port
             );
-            tokio::spawn(async move {
-                let _ = channel.close().await;
-            });
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
             return Ok(());
         };
+        reply.accept().await;
 
         match auth.target.clone() {
             X11Target::Unix(path) => {
@@ -5774,7 +5800,7 @@ mod compat_mac_tests {
 
         async fn check_server_key(
             &mut self,
-            _: &PublicKey,
+            _: &PublicKeyOrCertificate,
         ) -> std::result::Result<bool, Self::Error> {
             Ok(true)
         }

@@ -943,3 +943,15 @@ msgstr "断开连接"
 
 msgid "The desktop opens in the system remote desktop window; closing this tab ends the session."
 msgstr "远程桌面在系统客户端窗口中打开；关闭此标签页会结束该会话。"
+
+msgid "Remote session"
+msgstr "远程会话"
+
+msgid "Resolution"
+msgstr "分辨率"
+
+msgid "Frame rate"
+msgstr "帧率"
+
+msgid "Session traffic"
+msgstr "会话带宽"

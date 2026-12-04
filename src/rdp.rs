@@ -26,11 +26,11 @@ use crate::config::Session;
 use crate::i18n::t;
 
 /// The port RDP is assigned by IANA/MS-RDPBCGR.
-const RDP_DEFAULT_PORT: u16 = 3389;
+pub(crate) const RDP_DEFAULT_PORT: u16 = 3389;
 
 /// Smallest desktop side written into a connection file. Servers reject (or
 /// clamp in surprising ways) tiny desktops, and the dialog can hand us anything.
-const MIN_DESKTOP_SIDE: u16 = 200;
+pub(crate) const MIN_DESKTOP_SIDE: u16 = 200;
 
 /// The account details passed to the system client.
 #[derive(Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ fn with_account<R>(
 }
 
 /// Split `DOMAIN\user` / `user@domain` into its parts; plain names pass through.
-fn split_user_domain(user: &str) -> (String, String) {
+pub(crate) fn split_user_domain(user: &str) -> (String, String) {
     if let Some((domain, name)) = user.split_once('\\') {
         return (name.to_string(), domain.to_string());
     }
