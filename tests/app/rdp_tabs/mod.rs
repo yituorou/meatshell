@@ -139,3 +139,93 @@ fn disconnecting_an_absent_client_is_harmless() {
     assert_eq!(cards[0].state, rdp_tabs::STATE_FAILED);
     assert!(!tabs(&ui)[1].connected);
 }
+
+/// A remote desktop carries no CPU, memory or disk figures — there is nothing
+/// on the far side to ask, no agent to run — so the monitor panel has to report
+/// the session itself. Four zeros dressed up as measurements are worse than no
+/// panel at all.
+#[test]
+fn an_rdp_tab_reports_the_session_instead_of_empty_system_figures() {
+    let ui = window();
+    let statuses: TabStatuses = Arc::new(Mutex::new(HashMap::new()));
+    statuses.lock().unwrap().insert(
+        "rdp-1".to_string(),
+        TabStatus {
+            host: "rdp 10.0.0.2:3389".to_string(),
+            state: 1,
+            is_rdp: true,
+            resolution: "1374 × 1040".to_string(),
+            fps: 58.4,
+            // One stream, so the "interface" has no name.
+            net: vec![(String::new(), 12_345, 678)],
+            ..Default::default()
+        },
+    );
+    let local: LocalSnap = Arc::new(Mutex::new(SystemSnapshot::default()));
+    let hist: NetHist = Arc::new(Mutex::new(vec![0.0; NET_HISTORY_LEN]));
+    ui.set_active_tab_id("rdp-1".into());
+    sidebar::refresh_sidebar(&ui, &statuses, &local, &hist);
+
+    assert!(ui.get_remote_session(), "the panel must switch to the session");
+    assert_eq!(ui.get_session_resolution(), "1374 × 1040");
+    assert_eq!(ui.get_session_fps(), "58 fps");
+    assert_eq!(ui.get_net_top_down(), format_bytes_per_sec(12_345));
+    assert_eq!(ui.get_net_top_up(), format_bytes_per_sec(678));
+    assert!(
+        !ui.get_net_top_label().is_empty(),
+        "the top graph is the stream now, and has to say so"
+    );
+    // Nothing on the far side can be listed, and there is nothing to pick
+    // between on one stream.
+    assert_eq!(ui.get_disks().row_count(), 0);
+    assert!(!ui.get_net_show_selector());
+    assert!(!ui.get_proc_available());
+    assert!(!ui.get_system_info_available());
+}
+
+/// Visiting a desktop must not leave the ordinary panel switched off: an SSH
+/// tab still has CPU, memory and a disk list to show.
+#[test]
+fn leaving_the_desktop_restores_the_resource_panel() {
+    let ui = window();
+    let statuses: TabStatuses = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut map = statuses.lock().unwrap();
+        map.insert(
+            "rdp-1".to_string(),
+            TabStatus {
+                host: "rdp 10.0.0.2:3389".to_string(),
+                state: 1,
+                is_rdp: true,
+                resolution: "1374 × 1040".to_string(),
+                ..Default::default()
+            },
+        );
+        map.insert(
+            "term-1".to_string(),
+            TabStatus {
+                host: "root@10.0.0.3".to_string(),
+                state: 1,
+                cpu: 0.25,
+                mem_used_kib: 512,
+                mem_total_kib: 1024,
+                net: vec![("eth0".to_string(), 100, 200)],
+                ..Default::default()
+            },
+        );
+    }
+    let local: LocalSnap = Arc::new(Mutex::new(SystemSnapshot::default()));
+    let hist: NetHist = Arc::new(Mutex::new(vec![0.0; NET_HISTORY_LEN]));
+
+    ui.set_active_tab_id("rdp-1".into());
+    sidebar::refresh_sidebar(&ui, &statuses, &local, &hist);
+    assert!(ui.get_remote_session());
+
+    ui.set_active_tab_id("term-1".into());
+    sidebar::refresh_sidebar(&ui, &statuses, &local, &hist);
+    assert!(!ui.get_remote_session(), "the session panel is for desktops only");
+    assert!(ui.get_net_top_label().is_empty());
+    assert!(ui.get_net_show_selector(), "an SSH host does have interfaces");
+    assert!((ui.get_cpu_percent() - 0.25).abs() < 1e-6);
+    assert!((ui.get_mem_percent() - 0.5).abs() < 1e-6);
+}

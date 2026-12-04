@@ -134,6 +134,10 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         live: false,
         remote_width: 0,
         remote_height: 0,
+        desk_x: 0,
+        desk_y: 0,
+        desk_width: 0,
+        desk_height: 0,
     }
 }
 
@@ -325,6 +329,104 @@ fn a_frame_of_any_shape_fills_the_pane() {
             );
         }
     }
+}
+
+/// A server that keeps its own screen size and centres it inside the frame it
+/// was asked for pads the rest with black (xrdp does). The client cuts that
+/// padding off before the frame reaches the tab, so what the tab has is a
+/// desktop plus the place it sat at — and it must still fill the pane, with the
+/// pointer mapped back into frame coordinates, which is where the server counts
+/// from.
+#[test]
+fn a_desktop_cut_out_of_a_padded_frame_fills_the_pane() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    // Frame 1000x700, desktop 800x560 at (100, 70).
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(800, 560);
+    info.live = true;
+    info.remote_width = 1000;
+    info.remote_height = 700;
+    info.desk_x = 100;
+    info.desk_y = 70;
+    info.desk_width = 800;
+    info.desk_height = 560;
+    ui.set_info(info);
+    let pixels = render(&window);
+    save_png("rdp-desktop-padded.png", &pixels);
+
+    let edge = |x: usize, y: usize| {
+        let p = &pixels[y * W + x];
+        (p.r, p.g, p.b)
+    };
+    for (x, y, what) in [
+        (1, 1, "top-left"),
+        (W - 2, 1, "top-right"),
+        (1, H - 2, "bottom-left"),
+        (W - 2, H - 2, "bottom-right"),
+    ] {
+        assert_ne!(
+            edge(x, y),
+            (0x00, 0x00, 0x00),
+            "the frame's own padding came back as a black corner at the {what}"
+        );
+    }
+
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(W as f32 / 2.0, H as f32 / 2.0),
+    });
+    assert!(
+        (ui.get_last_x() - 500).abs() <= 2 && (ui.get_last_y() - 350).abs() <= 2,
+        "centre mapped to ({}, {}) instead of the desktop centre (500, 350)",
+        ui.get_last_x(),
+        ui.get_last_y()
+    );
+}
+
+/// Dragging is a press, then moves, then a release: a desktop icon is moved by
+/// holding the button and moving. The moves have to keep arriving while the
+/// button is down — anything that grabs the pointer (a gesture handler, a focus
+/// change) turns them into a cancel, and the drag dies right after the press.
+#[test]
+fn a_drag_keeps_sending_moves_while_the_button_is_held() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(800, 560);
+    info.live = true;
+    info.remote_width = 800;
+    info.remote_height = 560;
+    ui.set_info(info);
+    render(&window);
+
+    let press = |x: f32, y: f32| {
+        window.dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: slint::LogicalPosition::new(x, y),
+            button: slint::platform::PointerEventButton::Left,
+        });
+    };
+    let drag_to = |x: f32, y: f32| {
+        window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+    };
+
+    press(380.0, 280.0);
+    assert_eq!(ui.get_presses(), 1, "the press never reached the client");
+    let (from_x, from_y) = (ui.get_last_x(), ui.get_last_y());
+
+    drag_to(400.0, 300.0);
+    assert_eq!(ui.get_moves(), 1, "the drag stopped after the press");
+    drag_to(420.0, 320.0);
+    assert_eq!(ui.get_moves(), 2, "the second drag move was dropped");
+    let (to_x, to_y) = (ui.get_last_x(), ui.get_last_y());
+    assert!(
+        to_x > from_x && to_y > from_y,
+        "the drag moved from ({from_x}, {from_y}) to ({to_x}, {to_y})"
+    );
+
+    window.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(420.0, 320.0),
+        button: slint::platform::PointerEventButton::Left,
+    });
 }
 
 /// Moving the pointer over the desktop has to reach the client, in remote

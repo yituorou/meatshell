@@ -941,3 +941,15 @@ msgstr "Disconnect"
 
 msgid "The desktop opens in the system remote desktop window; closing this tab ends the session."
 msgstr "The desktop opens in the system remote desktop window; closing this tab ends the session."
+
+msgid "Remote session"
+msgstr "Remote session"
+
+msgid "Resolution"
+msgstr "Resolution"
+
+msgid "Frame rate"
+msgstr "Frame rate"
+
+msgid "Session traffic"
+msgstr "Session traffic"

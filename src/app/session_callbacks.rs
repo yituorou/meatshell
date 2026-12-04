@@ -1340,6 +1340,7 @@ pub(super) fn wire_session_callbacks(
                         session_id: id.clone(),
                         state: 0,
                         is_local: false,
+                        is_rdp: true,
                         ..Default::default()
                     },
                 );

@@ -12,6 +12,7 @@
 
 use std::io::Write as _;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -108,10 +109,53 @@ pub(crate) enum Input {
     Resize { width: u16, height: u16 },
 }
 
-/// A running session: shared frame buffer plus the input channel.
+/// What the session costs, counted as it runs.
+///
+/// RDP carries no CPU or memory figures — there is no agent on the far side to
+/// ask — so the stream itself is the only honest thing the monitor panel can
+/// show for a remote desktop: how much is coming down, how much is going up,
+/// and how many frames that buys.
+#[derive(Default)]
+pub(crate) struct Meter {
+    bytes_in: AtomicU64,
+    bytes_out: AtomicU64,
+    frames: AtomicU64,
+}
+
+impl Meter {
+    pub(crate) fn bytes_in(&self) -> u64 {
+        self.bytes_in.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bytes_out(&self) -> u64 {
+        self.bytes_out.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
+    fn took(&self, bytes: usize) {
+        self.bytes_in.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn sent(&self, bytes: usize) {
+        self.bytes_out.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn framed(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A running session: the input channel to its thread.
+///
+/// The frame buffer is not here on purpose — the tab owns the `Arc` it handed
+/// to `spawn` and paints from that, so a second handle would only be a way to
+/// read pixels that are already one deref away.
 pub(crate) struct Live {
-    pub(crate) frame: Arc<Mutex<Frame>>,
     input: Sender<Input>,
+    meter: Arc<Meter>,
 }
 
 impl Live {
@@ -121,6 +165,10 @@ impl Live {
         let _ = self.input.send(input);
     }
 
+    /// The counters behind the monitor panel.
+    pub(crate) fn meter(&self) -> Arc<Meter> {
+        self.meter.clone()
+    }
 }
 
 /// Start the session on its own thread and return the handle immediately.
@@ -134,18 +182,22 @@ pub(crate) fn connect(
     on_event: impl Fn(Event) + Send + 'static,
 ) -> Live {
     let (input, requests) = mpsc::channel();
-    let live = Live {
-        frame: Arc::clone(&frame),
-        input,
-    };
+    let meter = Arc::new(Meter::default());
+    let worker_meter = meter.clone();
     std::thread::Builder::new()
         .name("rdp-session".to_string())
-        .spawn(move || run(config, &frame, requests, &on_event))
+        .spawn(move || run(config, &frame, requests, &on_event, &worker_meter))
         .expect("spawn the RDP session thread");
-    live
+    Live { input, meter }
 }
 
-fn run(config: Config, frame: &Mutex<Frame>, requests: Receiver<Input>, on_event: &dyn Fn(Event)) {
+fn run(
+    config: Config,
+    frame: &Mutex<Frame>,
+    requests: Receiver<Input>,
+    on_event: &dyn Fn(Event),
+    meter: &Meter,
+) {
     let (result, framed) = match handshake(&config) {
         Ok(opened) => opened,
         Err(message) => {
@@ -180,7 +232,9 @@ fn run(config: Config, frame: &Mutex<Frame>, requests: Receiver<Input>, on_event
         result.io_channel_id,
         result.user_channel_id,
     );
-    if let Err(message) = session_loop(frame, on_event, result, framed, image, requests, activation) {
+    if let Err(message) =
+        session_loop(frame, on_event, result, framed, image, requests, activation, meter)
+    {
         tracing::warn!("rdp: session with {} ended — {message}", config.host);
         on_event(Event::Failed(message));
     }
@@ -194,6 +248,7 @@ fn session_loop(
     mut image: DecodedImage,
     requests: Receiver<Input>,
     activation: ConnectionActivationFactory,
+    meter: &Meter,
 ) -> Result<(), String> {
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
@@ -252,7 +307,7 @@ fn session_loop(
             let outputs = stage
                 .process_fastpath_input(&mut image, &events)
                 .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
-            write_frames(outputs, &mut framed)?;
+            write_frames(outputs, &mut framed, meter)?;
             dirty |= copy_damage(&mut stage, &image, frame);
         }
 
@@ -263,7 +318,7 @@ fn session_loop(
             // The channel opens a moment after the logon, so a size asked for
             // too early waits for it instead of being dropped.
             if stage.display_control_ready() == Some(true) {
-                ask_for_size(&mut stage, &mut framed, width, height)?;
+                ask_for_size(&mut stage, &mut framed, width, height, meter)?;
                 wanted = None;
             } else if wanted_at.elapsed() >= RESIZE_GIVE_UP {
                 // No Display Control on this server: the desktop keeps the size
@@ -277,7 +332,7 @@ fn session_loop(
         // the client itself — it composites the cursor into the image — so if
         // the desktop is otherwise still there is no server traffic to ride on,
         // and the cursor would not move until something else happened.
-        publish_if_due(on_event, &mut dirty, &mut last_push);
+        publish_if_due(on_event, &mut dirty, &mut last_push, meter);
 
         let (action, payload) = match framed.read_pdu() {
             Ok(frame) => frame,
@@ -290,6 +345,7 @@ fn session_loop(
             }
             Err(error) => return Err(format!("{}: {error}", t("连接已中断", "the connection was lost"))),
         };
+        meter.took(payload.len());
 
         if let Some(sequence) = reactivation.as_mut() {
             let step = |sequence: &mut ironrdp_connector::connection_activation::ConnectionActivationSequence,
@@ -305,6 +361,7 @@ fn session_loop(
                 })?;
                 if let Written::Size(_) = written {
                     framed.write_all(buffer.filled()).map_err(write_error)?;
+                    meter.sent(buffer.filled().len());
                 }
                 Ok(())
             };
@@ -322,6 +379,7 @@ fn session_loop(
                 })?;
                 if let Written::Size(_) = written {
                     framed.write_all(buffer.filled()).map_err(write_error)?;
+                    meter.sent(buffer.filled().len());
                 }
             }
             let state = sequence.connection_activation_state();
@@ -366,6 +424,7 @@ fn session_loop(
             match output {
                 ActiveStageOutput::ResponseFrame(frame) => {
                     framed.write_all(frame).map_err(write_error)?;
+                    meter.sent(frame.len());
                 }
                 // The server is about to redraw the desktop at the size that was
                 // asked for: this is the point where the local image has to
@@ -383,7 +442,7 @@ fn session_loop(
             }
         }
         dirty |= copy_damage(&mut stage, &image, frame);
-        publish_if_due(on_event, &mut dirty, &mut last_push);
+        publish_if_due(on_event, &mut dirty, &mut last_push, meter);
 
         if terminated {
             return Ok(());
@@ -406,6 +465,7 @@ fn ask_for_size(
     framed: &mut Upgraded,
     width: u16,
     height: u16,
+    meter: &Meter,
 ) -> Result<bool, String> {
     // Width must be even and both sides within 200..=8192; the server ignores a
     // layout PDU that breaks that, so it is clamped here instead.
@@ -420,6 +480,7 @@ fn ask_for_size(
         format!("{}: {error}", t("无法调整远程桌面大小", "cannot resize the remote desktop"))
     })?;
     framed.write_all(&bytes).map_err(write_error)?;
+    meter.sent(bytes.len());
     tracing::debug!("rdp: asking for a {width}x{height} desktop");
     Ok(true)
 }
@@ -473,9 +534,15 @@ fn resize_image(image: &mut DecodedImage, frame: &Mutex<Frame>, width: u16, heig
 /// Tell the window there is something new to paint, at most once per interval.
 /// One push per interval is enough: the shared buffer already holds every
 /// update that arrived in the meantime, so a burst costs one repaint.
-fn publish_if_due(on_event: &dyn Fn(Event), dirty: &mut bool, last_push: &mut std::time::Instant) {
+fn publish_if_due(
+    on_event: &dyn Fn(Event),
+    dirty: &mut bool,
+    last_push: &mut std::time::Instant,
+    meter: &Meter,
+) {
     if *dirty && last_push.elapsed() >= FRAME_INTERVAL {
         on_event(Event::Frame);
+        meter.framed();
         *last_push = std::time::Instant::now();
         *dirty = false;
     }
@@ -587,10 +654,11 @@ fn encode(input: Input, stage: &mut ActiveStage, image: &mut DecodedImage) -> Ve
     }
 }
 
-fn write_frames(outputs: Vec<ActiveStageOutput>, framed: &mut Upgraded) -> Result<(), String> {
+fn write_frames(outputs: Vec<ActiveStageOutput>, framed: &mut Upgraded, meter: &Meter) -> Result<(), String> {
     for output in outputs {
         if let ActiveStageOutput::ResponseFrame(frame) = output {
             framed.write_all(&frame).map_err(write_error)?;
+            meter.sent(frame.len());
         }
     }
     Ok(())

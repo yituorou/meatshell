@@ -556,6 +556,12 @@ export component AppWindow inherits Window {
     in property <bool> net-show-selector;   // only on a live session tab
     in property <[DiskInfo]> disks;         // active tab's filesystem usage
     in property <string> app-version;       // from Rust: env!("CARGO_PKG_VERSION")
+    // A remote desktop has no CPU/memory/disk figures to show — nothing on the
+    // far side to ask — so the panel switches to the session's own telemetry.
+    in property <bool> remote-session: false;
+    in property <string> session-resolution;   // e.g. "1374 × 1040"
+    in property <string> session-fps;          // e.g. "58 fps"
+    in property <string> net-top-label;        // names the top graph when it is not the server NIC
     callback select-net-iface(string);
 
     // --- Top-right popups --------------------------------------------------
@@ -2311,6 +2317,10 @@ export component AppWindow inherits Window {
                 net-ifaces: root.net-ifaces;
                 net-selected: root.net-selected;
                 net-show-selector: root.net-show-selector;
+                net-top-label: root.net-top-label;
+                remote-session: root.remote-session;
+                session-resolution: root.session-resolution;
+                session-fps: root.session-fps;
                 disks: root.disks;
                 system-info-available: root.system-info-available;
                 proc-available: root.proc-available;
@@ -3174,6 +3184,10 @@ export component AppWindow inherits Window {
                     net-ifaces: root.net-ifaces;
                     net-selected: root.net-selected;
                     net-show-selector: root.net-show-selector;
+                    net-top-label: root.net-top-label;
+                    remote-session: root.remote-session;
+                    session-resolution: root.session-resolution;
+                    session-fps: root.session-fps;
                     disks: root.disks;
                     system-info-available: root.system-info-available;
                     proc-available: root.proc-available;

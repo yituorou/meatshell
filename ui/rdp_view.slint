@@ -16,6 +16,16 @@ export struct RdpTabState {
     live: bool,        // a session is attached to this tab
     remote-width: int,
     remote-height: int,
+    // Where the desktop sits inside that frame, in frame pixels. A server that
+    // cannot shrink its session to the size that was asked for centres the real
+    // desktop and pads the rest with black (xrdp does whenever its X screen
+    // keeps the size it started with); the client cuts the padding off before
+    // it hands the frame over, so `screen` is this rectangle. Zero until the
+    // first frame says what it is.
+    desk-x: int,
+    desk-y: int,
+    desk-width: int,
+    desk-height: int,
 }
 
 export component RdpView inherits Rectangle {
@@ -58,6 +68,11 @@ export component RdpView inherits Rectangle {
 
     background: Theme.term-bg;
 
+    // The desktop's size in remote pixels: the frame itself unless the server
+    // padded it, in which case it is the part that was cut out.
+    property <int> desk-w: info.desk-width > 0 ? info.desk-width : info.remote-width;
+    property <int> desk-h: info.desk-height > 0 ? info.desk-height : info.remote-height;
+
     // Pane pixels per remote pixel, one scale per axis. The desktop is kept at
     // the pane's size on the far side, so these are equal and 1:1 in steady
     // state; they differ only while a resize is in flight, which is exactly
@@ -66,8 +81,8 @@ export component RdpView inherits Rectangle {
     // Only input mapping reads these: nothing on screen is sized from them.
     // Binding an element's width to the desktop size fed the tab's width back
     // into the layout, and the window grew a little on every frame.
-    property <float> sx: (self.width / 1px) / max(1.0, info.remote-width * 1.0);
-    property <float> sy: (self.height / 1px) / max(1.0, info.remote-height * 1.0);
+    property <float> sx: (self.width / 1px) / max(1.0, root.desk-w * 1.0);
+    property <float> sy: (self.height / 1px) / max(1.0, root.desk-h * 1.0);
 
     // Notches already sent for the pinch in progress, so a gesture that keeps
     // growing only sends what changed instead of repeating itself.
@@ -78,7 +93,8 @@ export component RdpView inherits Rectangle {
         // enough that a small pinch still registers as one notch.
         let steps = round((scale - 1.0) * 6.0);
         if (steps != root.zoom-steps) {
-            root.zoom(round(cx / root.sx), round(cy / root.sy),
+            root.zoom(info.desk-x + round(cx / root.sx),
+                      info.desk-y + round(cy / root.sy),
                       steps - root.zoom-steps);
             root.zoom-steps = steps;
         }
@@ -130,11 +146,14 @@ export component RdpView inherits Rectangle {
                 // desktop is scaled.
                 mouse-cursor: none;
 
+                // The pane is the whole frame stretched, so a point on the pane
+                // is a point on the desktop — offset by wherever the desktop sat
+                // inside the frame the server sent.
                 function rx() -> int {
-                    return round((area.mouse-x / 1px) / root.sx);
+                    return info.desk-x + round((area.mouse-x / 1px) / root.sx);
                 }
                 function ry() -> int {
-                    return round((area.mouse-y / 1px) / root.sy);
+                    return info.desk-y + round((area.mouse-y / 1px) / root.sy);
                 }
 
                 // Hover movement has to come from `pointer-event`: `moved` is

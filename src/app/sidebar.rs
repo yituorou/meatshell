@@ -59,6 +59,13 @@ pub(super) fn refresh_sidebar(
     };
     let snap = local.lock().unwrap().clone();
 
+    // The session panel belongs to RDP tabs only; every other branch below
+    // fills the ordinary resource panel, so these start cleared.
+    win.set_remote_session(false);
+    win.set_session_resolution("".into());
+    win.set_session_fps("".into());
+    win.set_net_top_label("".into());
+
     // --- Bottom network graph: always the local machine --------------------
     win.set_net_bot_up(format_bytes_per_sec(snap.net_tx_per_sec).into());
     win.set_net_bot_down(format_bytes_per_sec(snap.net_rx_per_sec).into());
@@ -268,6 +275,62 @@ pub(super) fn refresh_sidebar(
             show_local_res(win);
             set_top_local(win);
             show_local_system_models(win);
+        }
+        // A remote desktop session (#558). RDP carries no CPU, memory or disk
+        // figures — there is nothing on the far side to ask, no agent to run —
+        // so the panel reports the session itself instead of showing zeros as
+        // if they were measurements: the desktop it runs at, the frames the
+        // client is decoding, and the stream's own throughput.
+        Some(st) if st.is_rdp => {
+            win.set_conn_state(if st.state == 1 {
+                1
+            } else if st.state == 2 {
+                2
+            } else {
+                0
+            });
+            win.set_connection_state(
+                match st.state {
+                    1 => st.host.clone(),
+                    2 => format!("{} {}", st.host, t("已断开", "disconnected")),
+                    _ => format!("{} {}", t("连接中", "Connecting"), st.host),
+                }
+                .into(),
+            );
+            win.set_conn_host(conn_ip(&st.host).into());
+            win.set_resource_title(t("远程会话", "Remote session").into());
+            win.set_remote_session(true);
+            win.set_session_resolution(
+                if st.resolution.is_empty() {
+                    "—".to_string()
+                } else {
+                    st.resolution.clone()
+                }
+                .into(),
+            );
+            win.set_session_fps(
+                if st.state == 1 {
+                    format!("{} fps", st.fps.round() as i32)
+                } else {
+                    "—".to_string()
+                }
+                .into(),
+            );
+            // One stream, so the top graph is the session and there is no
+            // interface to pick between.
+            let (rx, tx) = st.net.first().map_or((0, 0), |entry| (entry.1, entry.2));
+            win.set_net_top_up(format_bytes_per_sec(tx).into());
+            win.set_net_top_down(format_bytes_per_sec(rx).into());
+            win.set_net_top_history(normalized_model(&st.net_hist));
+            win.set_net_top_path(super::resource_ui::trace_path(&st.net_hist).into());
+            win.set_net_top_label(t("会话带宽", "Session traffic").into());
+            win.set_net_show_selector(false);
+            win.set_net_selected("".into());
+            win.set_net_ifaces(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+            // The far side's filesystems are not visible over RDP.
+            win.set_disks(disk_model(&[]));
+            win.set_proc_available(false);
+            win.set_system_info_available(false);
         }
         // A live remote session tab → remote resources + remote NIC on top.
         Some(st) if st.state == 1 => {

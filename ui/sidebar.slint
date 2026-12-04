@@ -10,6 +10,38 @@ export struct DiskInfo {
 
 // --- StatRow ---------------------------------------------------------------
 // A single label / percentage / progress-bar row used for CPU / memory / swap.
+// Label on the left, value on the right: a figure that has no percentage to
+// draw, such as a resolution or a frame rate.
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: 6px;
+    padding-left: 8px;
+    padding-right: 8px;
+    height: 22px;
+
+    Text {
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: Theme.fs-sm;
+        // Wider than StatRow's: "Resolution" and "Frame rate" are longer than
+        // "Memory", and a clipped label is worse than a slightly wider column.
+        width: 64px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        text: root.value;
+        color: Theme.text-primary;
+        font-size: Theme.fs-sm;
+        horizontal-stretch: 1;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 component StatRow inherits HorizontalLayout {
     in property <string> label;
     in property <float> percent; // 0.0 .. 1.0
@@ -307,6 +339,10 @@ component StatsBlock inherits VerticalLayout {
     in property <float> gpu-percent;
     in property <string> gpu-detail;
     in property <bool> gpu-percent-na;
+    // A remote desktop reports no CPU/memory: show the session instead.
+    in property <bool> remote-session: false;
+    in property <string> session-resolution;
+    in property <string> session-fps;
     callback show-system-info();
     callback show-processes();
     spacing: 6px;
@@ -358,7 +394,12 @@ component StatsBlock inherits VerticalLayout {
     // CPU row: the Signal Room draws load as a ring gauge (its signature
     // telemetry element) and keeps Memory / Swap as bars; every other skin
     // keeps the three-bar stack it has always had.
-    if Theme.skin-signal : VerticalLayout {
+    if root.remote-session : VerticalLayout {
+        spacing: 2px;
+        InfoRow { label: @tr("Resolution"); value: root.session-resolution; }
+        InfoRow { label: @tr("Frame rate"); value: root.session-fps; }
+    }
+    if !root.remote-session && Theme.skin-signal : VerticalLayout {
         spacing: 1px;
         // Fixed height: a nested layout otherwise takes a stretch share of the
         // panel and leaves a hole between the gauge and the memory rows.
@@ -381,18 +422,18 @@ component StatsBlock inherits VerticalLayout {
             horizontal-alignment: center;
         }
     }
-    if !Theme.skin-signal : StatRow {
+    if !root.remote-session && !Theme.skin-signal : StatRow {
         label: "CPU"; percent: root.cpu-percent; detail: ""; bar-color: Theme.accent;
     }
-    StatRow {
+    if !root.remote-session : StatRow {
         label: @tr("Memory"); percent: root.mem-percent; detail: root.mem-detail;
         bar-color: Theme.skin-signal ? #79c9a4 : Theme.success;
     }
-    StatRow {
+    if !root.remote-session : StatRow {
         label: @tr("Swap"); percent: root.swap-percent; detail: root.swap-detail;
         bar-color: Theme.skin-signal ? #c98a5a : Theme.warning;
     }
-    if root.gpu-available : StatRow {
+    if root.gpu-available && !root.remote-session : StatRow {
         label: "GPU";
         percent: root.gpu-percent;
         percent-na: root.gpu-percent-na;
@@ -409,11 +450,21 @@ component NetBlock inherits VerticalLayout {
     in property <bool> net-show-selector;
     in property <[string]> net-ifaces;
     in property <string> net-selected;
+    // Names the top graph when it is not the remote NIC — on an RDP tab it is
+    // the session's own stream, which is a different thing entirely.
+    in property <string> net-top-label;
     in property <string> net-bot-up;
     in property <string> net-bot-down;
     in property <[float]> net-bot-history;
     callback select-net-iface(string);
+    // Two sparklines at their natural height. Without this the block spreads
+    // its children across whatever slack the panel has: the rates drift away
+    // from their graph, and "Local" floats in the middle of nowhere.
+    vertical-stretch: 0;
     spacing: 6px;
+    if root.net-top-label != "" : Text {
+        text: root.net-top-label; color: Theme.text-muted; font-size: Theme.fs-xs;
+    }
     NetGraph {
         up-text: root.net-top-up; down-text: root.net-top-down; history: root.net-top-history;
         show-selector: root.net-show-selector; ifaces: root.net-ifaces; selected: root.net-selected;
@@ -512,6 +563,12 @@ export component Sidebar inherits Rectangle {
     in property <bool> net-show-selector;
     in property <[DiskInfo]> disks;
     in property <bool> proc-available;   // a live remote session → show the process button (#23)
+    // A remote desktop has no CPU/memory/disk figures to report, so the
+    // resource block becomes the session's own telemetry instead.
+    in property <bool> remote-session: false;
+    in property <string> session-resolution;
+    in property <string> session-fps;
+    in property <string> net-top-label;
     // App version string, injected from Rust (env!("CARGO_PKG_VERSION")) so it
     // always matches Cargo.toml without hand-editing this file.
     in property <string> app-version;
@@ -596,6 +653,8 @@ export component Sidebar inherits Rectangle {
                 cpu-percent: root.cpu-percent; mem-percent: root.mem-percent; swap-percent: root.swap-percent;
                 mem-detail: root.mem-detail; swap-detail: root.swap-detail;
                 gpu-available: root.gpu-available; gpu-percent: root.gpu-percent; gpu-detail: root.gpu-detail; gpu-percent-na: root.gpu-percent-na;
+                remote-session: root.remote-session;
+                session-resolution: root.session-resolution; session-fps: root.session-fps;
                 show-system-info() => { root.show-system-info(); }
                 show-processes() => { root.show-processes(); }
             }
@@ -603,11 +662,15 @@ export component Sidebar inherits Rectangle {
             NetBlock {
                 net-top-up: root.net-top-up; net-top-down: root.net-top-down; net-top-history: root.net-top-history;
                 net-show-selector: root.net-show-selector; net-ifaces: root.net-ifaces; net-selected: root.net-selected;
+                net-top-label: root.net-top-label;
                 net-bot-up: root.net-bot-up; net-bot-down: root.net-bot-down; net-bot-history: root.net-bot-history;
                 select-net-iface(i) => { root.select-net-iface(i); }
             }
-            Rectangle { height: 1px; background: Theme.border-subtle; }
-            DiskBlock { vertical-stretch: 1; disks: root.disks; }
+            if !root.remote-session : Rectangle { height: 1px; background: Theme.border-subtle; }
+            if !root.remote-session : DiskBlock { vertical-stretch: 1; disks: root.disks; }
+            // A desktop has no disk list, so the slack sits here — empty —
+            // instead of being spread through the graphs above.
+            if root.remote-session : Rectangle { vertical-stretch: 1; background: transparent; }
             Text {
                 text: "meatshell v" + root.app-version;
                 color: Theme.text-muted; font-size: Theme.fs-xs; horizontal-alignment: center;
@@ -653,6 +716,8 @@ export component Sidebar inherits Rectangle {
                     cpu-percent: root.cpu-percent; mem-percent: root.mem-percent; swap-percent: root.swap-percent;
                     mem-detail: root.mem-detail; swap-detail: root.swap-detail;
                     gpu-available: root.gpu-available; gpu-percent: root.gpu-percent; gpu-detail: root.gpu-detail; gpu-percent-na: root.gpu-percent-na;
+                    remote-session: root.remote-session;
+                    session-resolution: root.session-resolution; session-fps: root.session-fps;
                     show-system-info() => { root.show-system-info(); }
                     show-processes() => { root.show-processes(); }
                 }
@@ -662,11 +727,13 @@ export component Sidebar inherits Rectangle {
                 min-width: 220px;
                 net-top-up: root.net-top-up; net-top-down: root.net-top-down; net-top-history: root.net-top-history;
                 net-show-selector: root.net-show-selector; net-ifaces: root.net-ifaces; net-selected: root.net-selected;
+                net-top-label: root.net-top-label;
                 net-bot-up: root.net-bot-up; net-bot-down: root.net-bot-down; net-bot-history: root.net-bot-history;
                 select-net-iface(i) => { root.select-net-iface(i); }
             }
-            Rectangle { width: 1px; background: Theme.border-subtle; }
-            DiskBlock { horizontal-stretch: 1; disks: root.disks; }
+            if !root.remote-session : Rectangle { width: 1px; background: Theme.border-subtle; }
+            if !root.remote-session : DiskBlock { horizontal-stretch: 1; disks: root.disks; }
+            if root.remote-session : Rectangle { horizontal-stretch: 1; background: transparent; }
         }
     }
 

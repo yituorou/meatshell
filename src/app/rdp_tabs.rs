@@ -30,6 +30,12 @@ struct LiveSession {
     generation: u64,
 }
 
+impl LiveSession {
+    fn meter(&self) -> Arc<rdp_live::Meter> {
+        self.session.meter()
+    }
+}
+
 /// RDP sessions started by one window, keyed by tab id (UUIDs, so unique across
 /// windows too).
 ///
@@ -46,6 +52,13 @@ pub(super) struct RdpHost {
     /// by the view as it is laid out, and used both as the size a session is
     /// opened at and as the size it is resized to.
     panes: HashMap<String, (u16, u16)>,
+    /// Where the monitor panel reads its per-tab numbers from. Attached once the
+    /// window has created it; tabs opened before that simply have no panel to
+    /// feed yet.
+    statuses: Option<TabStatuses>,
+    /// The counters as they were at the previous sample, per tab. Rates come
+    /// from the delta, so the previous reading has to be kept somewhere.
+    samples: HashMap<String, Sample>,
     generation: u64,
 }
 
@@ -69,7 +82,16 @@ impl Drop for RdpHost {
         self.live.clear();
         self.sessions.clear();
         self.panes.clear();
+        self.samples.clear();
     }
+}
+
+/// Hand the host the store the monitor panel reads.
+///
+/// The window creates its tab statuses after the RDP callbacks are wired, so
+/// the store arrives here rather than through `wire`.
+pub(super) fn attach_statuses(host: &Arc<Mutex<RdpHost>>, statuses: TabStatuses) {
+    lock(host).statuses = Some(statuses);
 }
 
 /// Register the tab's callbacks. Called once per window.
@@ -113,7 +135,7 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
         let held = held.clone();
         window.on_rdp_pointer_moved(move |tab_id: SharedString, x: i32, y: i32, _buttons: i32| {
             let (x, y) = pointer_position(x, y);
-            let buttons = {
+            let holding = {
                 let mut held = match held.lock() {
                     Ok(held) => held,
                     Err(_) => return,
@@ -123,15 +145,24 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
                 pointer.y = y;
                 pointer.buttons
             };
+            if holding != 0 {
+                tracing::debug!("rdp: drag ({x}, {y}) holding {holding:#06x}");
+            }
             send_input(
                 &host,
                 tab_id.as_str(),
                 Input::Pointer {
                     x,
                     y,
-                    // MOVE says "only the position changed"; the held bits ride
-                    // along so a drag keeps dragging.
-                    buttons: PointerFlags::MOVE | PointerFlags::from_bits_retain(buttons),
+                    // MOVE and nothing else. xrdp reads the flags one bit at a
+                    // time (`xrdp_wm_process_input_mouse`): a button bit with
+                    // DOWN is a press, the same bit *without* DOWN is a release
+                    // — so tagging a move with the button being held told the
+                    // server to let go of it, and a drag ended one pixel after
+                    // it started. The far side remembers the press until it
+                    // sees the release, which is what mstsc and FreeRDP rely on
+                    // too: their moves carry PTRFLAGS_MOVE alone.
+                    buttons: PointerFlags::MOVE,
                 },
             );
         });
@@ -148,6 +179,7 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
                 pointer.x = x;
                 pointer.y = y;
             }
+            tracing::debug!("rdp: press ({x}, {y}) {bits:#06x}");
             send_input(
                 &host,
                 tab_id.as_str(),
@@ -173,6 +205,7 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
                 pointer.x = x;
                 pointer.y = y;
             }
+            tracing::debug!("rdp: release ({x}, {y}) {bits:#06x}");
             send_input(
                 &host,
                 tab_id.as_str(),
@@ -207,6 +240,7 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
             if stuck.buttons == 0 {
                 return;
             }
+            tracing::debug!("rdp: pointer left the tab while {:#06x} was held", stuck.buttons);
             send_input(
                 &host,
                 tab_id.as_str(),
@@ -546,6 +580,10 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             live: false,
             remote_width: 0,
             remote_height: 0,
+            desk_x: 0,
+            desk_y: 0,
+            desk_width: 0,
+            desk_height: 0,
         },
     );
     // A session that cannot even be described is rejected here rather than one
@@ -581,10 +619,20 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
         row.state = STATE_RUNNING;
         row.live = false;
         row.screen = slint::Image::default();
+        forget_desktop(row);
         row.status = t("正在连接…", "Connecting…").into();
         row.detail = String::new().into();
     });
     set_tab_connected(win, tab_id, false);
+    // The panel goes back to "connecting" with the session: the last run's
+    // frame rate and throughput belong to a connection that no longer exists.
+    note_status(host, tab_id, |status| {
+        status.state = 0;
+        status.fps = 0.0;
+        status.resolution = String::new();
+        status.net.clear();
+        status.net_hist.clear();
+    });
 
     // A session opened from a tab that has already been laid out starts at the
     // size of its pane, so the desktop is right on the first frame instead of
@@ -620,11 +668,16 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
                         row.live = true;
                         row.remote_width = i32::from(width);
                         row.remote_height = i32::from(height);
+                        forget_desktop(row);
                         row.state = STATE_RUNNING;
                         row.status = t("远程桌面运行中", "Remote desktop running").into();
                         row.detail = String::new().into();
                     });
                     set_tab_connected(&win, &tab_id, true);
+                    note_status(&host, &tab_id, |status| {
+                        status.state = 1;
+                        status.resolution = format!("{width} × {height}");
+                    });
                     // The pane is usually laid out after the session starts, so
                     // the size it reported was too late for the first connect:
                     // ask for it now, so the desktop is not letterboxed.
@@ -650,11 +703,16 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
                     update_row(&win, &tab_id, |row| {
                         row.remote_width = i32::from(width);
                         row.remote_height = i32::from(height);
+                        forget_desktop(row);
+                    });
+                    note_status(&host, &tab_id, |status| {
+                        status.resolution = format!("{width} × {height}");
                     });
                 }
                 rdp_live::Event::Failed(message) => {
                     tracing::warn!("rdp: tab {tab_id} failed — {message}");
                     lock(&host).live.remove(&tab_id);
+                    note_status(&host, &tab_id, |status| status.state = 2);
                     fail(&win, &tab_id, message);
                 }
             }
@@ -668,13 +726,78 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
             generation,
         },
     );
+    // The first sample only records the counters; rates start on the next tick.
+    lock(host).samples.remove(tab_id);
 }
 
 /// Stop the session behind a tab, leaving the tab (and its card) in place.
 fn stop(host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
     // Dropping the `Live` closes the input channel; the session thread sees it
     // on its next poll and hangs up.
-    lock(host).live.remove(tab_id);
+    let mut host = lock(host);
+    host.live.remove(tab_id);
+    host.samples.remove(tab_id);
+}
+
+/// The counters at the previous tick, so a rate can be taken from the delta.
+#[derive(Clone, Copy)]
+struct Sample {
+    at: std::time::Instant,
+    bytes_in: u64,
+    bytes_out: u64,
+    frames: u64,
+}
+
+/// Feed the monitor panel from the live sessions, once per sampler tick.
+///
+/// Called from the window's own 1 Hz sampler rather than a timer of its own:
+/// `slint::Timer` is a UI-thread handle and this host is shared with the
+/// session threads, so the only thread-safe thing to keep here is plain
+/// numbers.
+pub(super) fn sample_sessions(host: &Arc<Mutex<RdpHost>>) {
+    let running: Vec<(String, Arc<rdp_live::Meter>)> = {
+        let host = lock(host);
+        host.live
+            .iter()
+            .map(|(tab_id, session)| (tab_id.clone(), session.meter()))
+            .collect()
+    };
+    for (tab_id, meter) in running {
+        let at = std::time::Instant::now();
+        let now = Sample {
+            at,
+            bytes_in: meter.bytes_in(),
+            bytes_out: meter.bytes_out(),
+            frames: meter.frames(),
+        };
+        // The first tick after a (re)connect has nothing to compare against.
+        let Some(previous) = lock(host).samples.insert(tab_id.clone(), now) else {
+            continue;
+        };
+        let seconds = at.duration_since(previous.at).as_secs_f32().max(0.001);
+        let per_second = |total: u64, before: u64| total.saturating_sub(before) as f32 / seconds;
+        let (rx, tx, fps) = (
+            per_second(now.bytes_in, previous.bytes_in),
+            per_second(now.bytes_out, previous.bytes_out),
+            per_second(now.frames, previous.frames),
+        );
+        note_status(host, &tab_id, |status| {
+            status.fps = fps;
+            // One stream: the graph has a single series, on both directions.
+            status.net = vec![(String::new(), rx as u64, tx as u64)];
+            push_ring(&mut status.net_hist, rx + tx);
+        });
+    }
+}
+
+/// Edit one tab's entry in the store the monitor panel reads, if it exists.
+fn note_status(host: &Arc<Mutex<RdpHost>>, tab_id: &str, write: impl FnOnce(&mut TabStatus)) {
+    let statuses = lock(host).statuses.clone();
+    let Some(statuses) = statuses else { return };
+    let Ok(mut map) = statuses.lock() else { return };
+    if let Some(status) = map.get_mut(tab_id) {
+        write(status);
+    }
 }
 
 fn current_generation(host: &Arc<Mutex<RdpHost>>, tab_id: &str, generation: u64) -> bool {
@@ -693,26 +816,146 @@ fn publish_frame(win: &AppWindow, tab_id: &str, frame: &Arc<Mutex<Frame>>) {
     if frame.width == 0 || frame.height == 0 {
         return;
     }
-    let image = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-        &frame.pixels,
-        u32::from(frame.width),
-        u32::from(frame.height),
-    ));
+    let (width, height) = (usize::from(frame.width), usize::from(frame.height));
+    // The server may have padded the frame around the real desktop. What the
+    // tab shows is the desktop, not the frame, so cut the padding off here:
+    // otherwise the black comes back as a border inside the pane at every
+    // window size, which is exactly what the stretch was meant to avoid.
+    let desktop = desktop_in(width, height, &frame.pixels);
+    let image = match desktop {
+        Some(rect) => cut_out(&frame.pixels, width, rect),
+        None => slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            &frame.pixels,
+            u32::from(frame.width),
+            u32::from(frame.height),
+        )),
+    };
     drop(frame);
     update_row(win, tab_id, |row| {
         row.screen = image.clone();
         row.live = true;
+        // Zero when the frame was already all desktop, in which case the slint
+        // side falls back to the frame's own size.
+        row.desk_x = desktop.map_or(0, |(x, ..)| x as i32);
+        row.desk_y = desktop.map_or(0, |(_, y, ..)| y as i32);
+        row.desk_width = desktop.map_or(0, |(_, _, w, _)| w as i32);
+        row.desk_height = desktop.map_or(0, |(_, _, _, h)| h as i32);
     });
+}
+
+/// Forget where the desktop sat in the frame: a new session, or a frame of a
+/// different shape, answers that question again.
+fn forget_desktop(row: &mut RdpTabState) {
+    row.desk_x = 0;
+    row.desk_y = 0;
+    row.desk_width = 0;
+    row.desk_height = 0;
+}
+
+/// The desktop inside a frame, in frame pixels, as `(x, y, width, height)`.
+///
+/// A server that cannot give its session the size that was asked for keeps its
+/// own and centres it in the frame it did hand out, filling the rest with black
+/// — xrdp does this whenever its X screen is fixed at the size it started with.
+/// `None` when the frame is already all desktop, which is the ordinary case and
+/// costs one row of probes to find out.
+fn desktop_in(width: usize, height: usize, pixels: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    // Below this share of the frame the dark area is more likely a dark picture
+    // than padding, and zooming into it would be worse than the bars.
+    const KEEP: f64 = 0.25;
+    if width < 8 || height < 8 || pixels.len() < width * height * 4 {
+        return None;
+    }
+    // JPEG-free RGBA from the decoder, so a black pixel is exactly black; the
+    // slack is for a desktop that ends on a very dark pixel of its own.
+    let lit = |x: usize, y: usize| {
+        let at = (y * width + x) * 4;
+        pixels[at] > 8 || pixels[at + 1] > 8 || pixels[at + 2] > 8
+    };
+    let row_lit = |y: usize| (0..width).step_by(2).any(|x| lit(x, y));
+    let column_lit = |x: usize, top: usize, bottom: usize| {
+        (top..=bottom).step_by(2).any(|y| lit(x, y))
+    };
+
+    let mut top = 0;
+    while top < height && !row_lit(top) {
+        top += 1;
+    }
+    // Nothing lit anywhere: a black picture, not padding around one.
+    if top == height {
+        return None;
+    }
+    let mut bottom = height - 1;
+    while bottom > top && !row_lit(bottom) {
+        bottom -= 1;
+    }
+    let mut left = 0;
+    while left < width && !column_lit(left, top, bottom) {
+        left += 1;
+    }
+    if left == width {
+        return None;
+    }
+    let mut right = width - 1;
+    while right > left && !column_lit(right, top, bottom) {
+        right -= 1;
+    }
+
+    let (found_width, found_height) = (right - left + 1, bottom - top + 1);
+    // The whole frame, give or take the odd dark pixel on an edge.
+    if left <= 1 && top <= 1 && found_width + 2 >= width && found_height + 2 >= height {
+        return None;
+    }
+    if (found_width as f64) < width as f64 * KEEP || (found_height as f64) < height as f64 * KEEP {
+        return None;
+    }
+    // Padding is what is left over when the desktop is centred, so it evens out
+    // on both sides. A dark picture with a lit corner — a terminal on a black
+    // background, which is most of them — is not centred, and cutting into that
+    // would zoom a corner of it up to the whole pane.
+    //
+    // The tolerance has to be tight: 5% of a tall frame is 79px, which let a
+    // frame with 54 black rows along the top only pass as "centred" — cutting
+    // them off shifted every pointer coordinate by those 54 rows.
+    let slack = |side: usize| (side / 50).max(4);
+    if left.abs_diff(width - 1 - right) > slack(width)
+        || top.abs_diff(height - 1 - bottom) > slack(height)
+    {
+        return None;
+    }
+    Some((left, top, found_width, found_height))
+}
+
+/// One rectangle of a frame as an image the tab can stretch to its own size.
+fn cut_out(pixels: &[u8], frame_width: usize, (x, y, width, height): (usize, usize, usize, usize)) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+        u32::try_from(width).unwrap_or(1),
+        u32::try_from(height).unwrap_or(1),
+    );
+    let out = buffer.make_mut_bytes();
+    let (from_stride, row_bytes) = (frame_width * 4, width * 4);
+    for line in 0..height {
+        let start = (y + line) * from_stride + x * 4;
+        out[line * row_bytes..(line + 1) * row_bytes]
+            .copy_from_slice(&pixels[start..start + row_bytes]);
+    }
+    slint::Image::from_rgba8(buffer)
 }
 
 /// Hang the session up but keep the tab, so it can reconnect with one click.
 pub(super) fn disconnect(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
     let running = lock(host).live.remove(tab_id).is_some();
+    lock(host).samples.remove(tab_id);
     if running {
+        note_status(host, tab_id, |status| {
+            status.state = 2;
+            status.fps = 0.0;
+        });
         update_row(win, tab_id, |row| {
             row.state = STATE_EXITED;
             row.live = false;
             row.screen = slint::Image::default();
+            forget_desktop(row);
             row.status = t("远程桌面已断开", "Remote desktop disconnected").into();
             row.detail = t("已手动断开", "Disconnected from the tab").into();
         });
@@ -736,6 +979,7 @@ pub(super) fn shutdown(host: &Arc<Mutex<RdpHost>>) {
     host.live.clear();
     host.sessions.clear();
     host.panes.clear();
+    host.samples.clear();
 }
 
 fn fail(win: &AppWindow, tab_id: &str, message: String) {
@@ -899,7 +1143,7 @@ fn set_tab_connected(win: &AppWindow, tab_id: &str, connected: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_close, pane_size, Scroll, NOTCH};
+    use super::{desktop_in, is_close, pane_size, Scroll, NOTCH};
 
     /// A wheel mouse sends one whole notch per event: it must come out as one,
     /// not as sixty.
@@ -960,5 +1204,80 @@ mod tests {
         let mut scroll = Scroll::default();
         assert_eq!(scroll.take(NOTCH, 0.0), (-1, 0), "fingers right scroll left");
         assert_eq!(scroll.take(0.0, NOTCH), (0, -1), "the two axes are separate");
+    }
+
+    /// A frame painted to its edge is the desktop: nothing to cut off.
+    #[test]
+    fn a_frame_painted_to_its_edge_is_all_desktop() {
+        let (width, height) = (64, 48);
+        let pixels = vec![0x40u8; width * height * 4];
+        assert_eq!(desktop_in(width, height, &pixels), None);
+    }
+
+    /// xrdp hands out the frame it was asked for but keeps its own X screen and
+    /// centres it, padding the rest with black. That padding is what showed up
+    /// as a black border inside the tab, so it is cut off here.
+    #[test]
+    fn the_desktop_is_cut_out_of_the_padding_around_it() {
+        let (width, height) = (120, 90);
+        let (left, top, right, bottom) = (15, 10, 104, 79);
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in top..=bottom {
+            for x in left..=right {
+                let at = (y * width + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[0x20, 0x30, 0x40, 0xff]);
+            }
+        }
+        assert_eq!(
+            desktop_in(width, height, &pixels),
+            Some((left, top, right - left + 1, bottom - top + 1))
+        );
+    }
+
+    /// A dark picture is not padding: cutting a 20x20 patch out of a 200x200
+    /// black screen would zoom it up to something unrecognisable.
+    #[test]
+    fn a_mostly_dark_frame_is_left_alone() {
+        let (width, height) = (200, 200);
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 90..110 {
+            for x in 90..110 {
+                let at = (y * width + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[0x10, 0x10, 0x10, 0xff]);
+            }
+        }
+        assert_eq!(desktop_in(width, height, &pixels), None);
+    }
+
+    /// A terminal on a black background lights up the top-left corner and most
+    /// of the width. It is big enough to pass the share test, but it is not
+    /// centred, so it is not padding and must not be cut out of.
+    #[test]
+    fn a_dark_picture_off_to_one_side_is_not_padding() {
+        let (width, height) = (200, 200);
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 10..60 {
+            for x in 4..190 {
+                let at = (y * width + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[0x60, 0x60, 0x60, 0xff]);
+            }
+        }
+        assert_eq!(desktop_in(width, height, &pixels), None);
+    }
+
+    /// A black band along one edge is not centring. Seen for real: a frame with
+    /// 54 black rows on top passed the old 5% symmetry test and got cut, which
+    /// then shifted every pointer coordinate by those 54 rows.
+    #[test]
+    fn a_band_along_one_edge_is_not_padding() {
+        let (width, height) = (400, 800);
+        let mut pixels = vec![0x70u8; width * height * 4];
+        for y in 0..28 {
+            for x in 0..width {
+                let at = (y * width + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[0, 0, 0, 0xff]);
+            }
+        }
+        assert_eq!(desktop_in(width, height, &pixels), None);
     }
 }
