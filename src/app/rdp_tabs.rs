@@ -709,6 +709,22 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
                         status.resolution = format!("{width} × {height}");
                     });
                 }
+                rdp_live::Event::Exited => {
+                    tracing::info!("rdp: tab {tab_id} ended by the server");
+                    // The worker is done, so nothing will sample it again:
+                    // dropping the session stops the panel from reporting a
+                    // bandwidth that no longer exists.
+                    lock(&host).live.remove(&tab_id);
+                    note_status(&host, &tab_id, |status| {
+                        status.state = 2;
+                        status.fps = 0.0;
+                    });
+                    let mut ended = false;
+                    update_row(&win, &tab_id, |row| ended = end_row(row));
+                    if ended {
+                        set_tab_connected(&win, &tab_id, false);
+                    }
+                }
                 rdp_live::Event::Failed(message) => {
                     tracing::warn!("rdp: tab {tab_id} failed — {message}");
                     lock(&host).live.remove(&tab_id);
@@ -993,6 +1009,26 @@ fn fail(win: &AppWindow, tab_id: &str, message: String) {
     set_tab_connected(win, tab_id, false);
 }
 
+/// Show a session the far side ended, and say whether the row was still there
+/// to be ended.
+///
+/// Anything but a running card is left alone: a session the user disconnected
+/// already says so, and the worker's last word — which can arrive in the same
+/// instant as the click — must not rewrite it. Returns `false` when nothing was
+/// changed, so the caller knows not to touch the strip either.
+pub(super) fn end_row(row: &mut RdpTabState) -> bool {
+    if row.state != STATE_RUNNING {
+        return false;
+    }
+    row.state = STATE_EXITED;
+    row.live = false;
+    row.screen = slint::Image::default();
+    forget_desktop(row);
+    row.status = t("远程桌面已结束", "Remote desktop ended").into();
+    row.detail = t("服务端结束了会话", "The server ended the session").into();
+    true
+}
+
 /// The session settings the in-app client needs.
 fn live_config(session: &Session, pane: Option<(u16, u16)>) -> Result<rdp_live::Config, String> {
     let host = session.host.trim();
@@ -1085,7 +1121,7 @@ fn remote_size(win: &AppWindow, tab_id: &str) -> Option<(i32, i32)> {
     None
 }
 
-fn update_row(win: &AppWindow, tab_id: &str, mutate: impl Fn(&mut RdpTabState)) {
+fn update_row(win: &AppWindow, tab_id: &str, mut mutate: impl FnMut(&mut RdpTabState)) {
     let model = win.get_rdp_tabs();
     let Some(model) = model.as_any().downcast_ref::<VecModel<RdpTabState>>() else {
         return;

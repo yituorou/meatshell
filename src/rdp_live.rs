@@ -87,6 +87,10 @@ pub(crate) enum Event {
     Resized { width: u16, height: u16 },
     /// A new frame is in the shared buffer.
     Frame,
+    /// The far side ended the session on its own: it logged off, or the desktop
+    /// was closed. This is not a failure — nothing went wrong on the wire — but
+    /// the tab still has to stop showing a desktop that no longer exists.
+    Exited,
     /// The session could not be started, or ended with an error.
     Failed(String),
 }
@@ -232,11 +236,41 @@ fn run(
         result.io_channel_id,
         result.user_channel_id,
     );
-    if let Err(message) =
-        session_loop(frame, on_event, result, framed, image, requests, activation, meter)
-    {
-        tracing::warn!("rdp: session with {} ended — {message}", config.host);
-        on_event(Event::Failed(message));
+    report_end(
+        session_loop(frame, on_event, result, framed, image, requests, activation, meter),
+        &config.host,
+        on_event,
+    );
+}
+
+/// Why `session_loop` returned without an error. The two ways a session can end
+/// cleanly are very different to the window: one has to be shown, the other has
+/// nobody left to show it to.
+enum End {
+    /// The far side closed the desktop: the session is over, and the tab still
+    /// thinks it is running unless it is told.
+    ServerClosed,
+    /// The tab went away, which closed the input channel. Reporting anything
+    /// here would only talk to a card that is already gone — or worse, to one
+    /// that a reconnect has just replaced.
+    TabGone,
+}
+
+/// Tell the window how the session ended.
+///
+/// A clean close is not an error, so it must not go through `Failed`: the tab
+/// would claim the connection broke when the far side simply hung up.
+fn report_end(end: Result<End, String>, host: &str, on_event: &dyn Fn(Event)) {
+    match end {
+        Ok(End::TabGone) => {}
+        Ok(End::ServerClosed) => {
+            tracing::info!("rdp: {host} closed the desktop");
+            on_event(Event::Exited);
+        }
+        Err(message) => {
+            tracing::warn!("rdp: session with {host} ended — {message}");
+            on_event(Event::Failed(message));
+        }
     }
 }
 
@@ -249,7 +283,7 @@ fn session_loop(
     requests: Receiver<Input>,
     activation: ConnectionActivationFactory,
     meter: &Meter,
-) -> Result<(), String> {
+) -> Result<End, String> {
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
         user_channel_id: result.user_channel_id,
@@ -283,7 +317,7 @@ fn session_loop(
                 Ok(input) => merge(&mut batch, input),
                 Err(TryRecvError::Empty) => break,
                 // The tab is gone; so is the session.
-                Err(TryRecvError::Disconnected) => return Ok(()),
+                Err(TryRecvError::Disconnected) => return Ok(End::TabGone),
             }
         }
 
@@ -445,7 +479,7 @@ fn session_loop(
         publish_if_due(on_event, &mut dirty, &mut last_push, meter);
 
         if terminated {
-            return Ok(());
+            return Ok(End::ServerClosed);
         }
     }
 }
@@ -1085,5 +1119,39 @@ mod tests {
         let frame = frame.lock().unwrap();
         assert_eq!((frame.width, frame.height), (6, 4));
         assert_eq!(frame.pixels.len(), 6 * 4 * 4);
+    }
+
+    /// The session loop can stop for two very different reasons, and only one
+    /// of them has a window left to tell. A server that closes the desktop must
+    /// reach the tab — that is what stops the card from sitting on "running"
+    /// over a connection that is gone — while a tab that closed its own session
+    /// must stay silent, or a reconnect would be undone by the old worker's
+    /// last words.
+    #[test]
+    fn a_server_close_is_reported_and_a_closed_tab_is_not() {
+        use std::cell::RefCell;
+
+        let seen = RefCell::new(Vec::new());
+        let record = |event: Event| {
+            seen.borrow_mut().push(match event {
+                Event::Exited => "exited",
+                Event::Failed(_) => "failed",
+                _ => "other",
+            });
+        };
+
+        report_end(Ok(End::ServerClosed), "10.0.0.2", &record);
+        assert_eq!(seen.borrow().as_slice(), ["exited"]);
+
+        seen.borrow_mut().clear();
+        report_end(Ok(End::TabGone), "10.0.0.2", &record);
+        assert!(
+            seen.borrow().is_empty(),
+            "a closed tab has nobody left to tell, got {:?}",
+            seen.borrow()
+        );
+
+        report_end(Err("the connection was lost".to_string()), "10.0.0.2", &record);
+        assert_eq!(seen.borrow().as_slice(), ["failed"]);
     }
 }

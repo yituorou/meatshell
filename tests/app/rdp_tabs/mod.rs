@@ -229,3 +229,77 @@ fn leaving_the_desktop_restores_the_resource_panel() {
     assert!((ui.get_cpu_percent() - 0.25).abs() < 1e-6);
     assert!((ui.get_mem_percent() - 0.5).abs() < 1e-6);
 }
+
+/// A card for a desktop that is up: running, live, with a picture and a
+/// desktop geometry to paint it at.
+fn running_card(ui: &AppWindow, id: &str) -> RdpTabState {
+    add_tab(ui, id);
+    let host = Arc::new(Mutex::new(RdpHost::default()));
+    // An empty host fails at once, which is the cheapest way to get a row.
+    rdp_tabs::open(ui, &host, id, &session(""));
+    let mut row = cards(ui)[0].clone();
+    row.state = rdp_tabs::STATE_RUNNING;
+    row.live = true;
+    row.status = "Remote desktop running".into();
+    row.detail = String::new().into();
+    row.remote_width = 1374;
+    row.remote_height = 1040;
+    row.desk_x = 138;
+    row.desk_y = 121;
+    row.desk_width = 1096;
+    row.desk_height = 801;
+    row.screen =
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(3, 2));
+    row
+}
+
+/// The far side can end a session on its own — a logoff, or the desktop being
+/// closed. Nothing breaks, so there is no error to report, but the tab must
+/// stop claiming the desktop is running: it was showing a live session over a
+/// connection that no longer exists.
+#[test]
+fn a_desktop_closed_by_the_server_stops_looking_live() {
+    let ui = window();
+    let mut row = running_card(&ui, "rdp-7");
+
+    assert!(rdp_tabs::end_row(&mut row), "a running card has to be ended");
+
+    assert_eq!(row.state, rdp_tabs::STATE_EXITED);
+    assert!(
+        !row.live,
+        "a card that still says live paints a desktop that is gone: {:?}",
+        row.status
+    );
+    assert!(
+        row.screen.size().width == 0,
+        "the last picture cannot outlive the session it came from"
+    );
+    assert_eq!(
+        (row.desk_width, row.desk_height),
+        (0, 0),
+        "a stale desktop rectangle would keep mapping input onto a dead screen"
+    );
+    assert_ne!(row.status.as_str(), "Remote desktop running");
+    assert!(
+        !row.detail.is_empty(),
+        "the card has to say why the session is over"
+    );
+}
+
+/// The same event can arrive right after the user hit "disconnect", which has
+/// already put its own words on the card. Whichever lands second must not
+/// rewrite the other — the user's click is the more specific account.
+#[test]
+fn a_card_that_already_ended_is_left_alone() {
+    let ui = window();
+    let mut row = running_card(&ui, "rdp-8");
+    row.state = rdp_tabs::STATE_EXITED;
+    row.status = "Remote desktop disconnected".into();
+    row.detail = "Disconnected from the tab".into();
+
+    assert!(!rdp_tabs::end_row(&mut row), "nothing was left to end");
+
+    assert_eq!(row.state, rdp_tabs::STATE_EXITED);
+    assert_eq!(row.status.as_str(), "Remote desktop disconnected");
+    assert_eq!(row.detail.as_str(), "Disconnected from the tab");
+}
