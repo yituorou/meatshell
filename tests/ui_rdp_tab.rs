@@ -436,9 +436,9 @@ fn a_drag_keeps_sending_moves_while_the_button_is_held() {
 fn a_hover_move_reaches_the_client_in_remote_coordinates() {
     let (window, ui) = fixture(state(0, "Remote desktop running", ""));
     let mut info = state(0, "Remote desktop running", "");
-    // 400x300 in a 760x460 pane, stretched to fill it: 1.9x across and 1.533x
-    // down. No letterboxing — a frame drawn while the server switches size is
-    // stretched rather than framed by bars.
+    // 400x300 in a 760x460 pane, fitted with `cover`: one uniform 1.9x scale,
+    // the frame centred, 55px cropped off the top and bottom. No bars, and no
+    // squash — the two axes no longer get their own scale.
     info.screen = fake_desktop(400, 300);
     info.live = true;
     info.remote_width = 400;
@@ -464,11 +464,56 @@ fn a_hover_move_reaches_the_client_in_remote_coordinates() {
     // Every move is forwarded, not only the first one after a click.
     move_to(4.0, 4.0);
     assert_eq!(ui.get_moves(), 2, "a second hover move was dropped");
-    // 4 pane pixels is remote pixel 4/1.9 ≈ 2 across and 4/1.53 ≈ 3 down.
+    // 4 pane pixels is remote pixel 4/1.9 ≈ 2 across. Vertically the 55px crop
+    // puts it at (4 + 55) / 1.9 ≈ 31 down — a stretched frame would say 3.
     assert!(
-        (ui.get_last_x() - 2).abs() <= 1 && (ui.get_last_y() - 3).abs() <= 1,
-        "the top-left of the pane mapped to ({}, {}), expected roughly (2, 3)",
+        (ui.get_last_x() - 2).abs() <= 1 && (ui.get_last_y() - 31).abs() <= 2,
+        "the top-left of the pane mapped to ({}, {}), expected roughly (2, 31)",
         ui.get_last_x(),
         ui.get_last_y()
     );
+}
+
+/// A frame arriving while the server is still switching resolution has the old
+/// aspect ratio. It fills the pane at its *own* ratio — cropped, not squashed —
+/// so the moment the new frame lands is a smooth zoom instead of the desktop
+/// visibly changing shape. 400x300 in 760x460 is one 1.9x scale with 55px
+/// cropped off the top and bottom.
+#[test]
+fn a_frame_of_the_old_aspect_ratio_is_cropped_not_squashed() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(400, 300);
+    info.live = true;
+    info.remote_width = 400;
+    info.remote_height = 300;
+    ui.set_info(info);
+    let pixels = render(&window);
+    save_png("rdp-desktop-cover.png", &pixels);
+
+    let colour = |x: usize, y: usize| {
+        let p = &pixels[y * W + x];
+        (p.r, p.g, p.b)
+    };
+    // The fake desktop's green band is 300/8 = 37 rows tall. At 1.9x with 55px
+    // cropped off the top it shows in the first ~15 pane rows. Under the old
+    // per-axis stretch it reached down to ~57 rows.
+    assert_eq!(
+        colour(W / 2, 4),
+        (0x2b, 0x8c, 0x3e),
+        "the title band is missing"
+    );
+    assert_eq!(
+        colour(W / 2, 30),
+        (0x1d, 0x3a, 0x6b),
+        "the desktop was stretched on the vertical axis instead of cropped"
+    );
+    // Cover never leaves a bar, even where the crop is largest.
+    for (x, y, what) in [
+        (1, 1, "top-left"),
+        (W - 2, H - 2, "bottom-right"),
+        (W / 2, H - 2, "bottom"),
+    ] {
+        assert_ne!(colour(x, y), (0x00, 0x00, 0x00), "a black bar at the {what}");
+    }
 }

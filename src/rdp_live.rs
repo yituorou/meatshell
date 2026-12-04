@@ -50,10 +50,18 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// that will never offer it.
 const RESIZE_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Frames are pushed to the UI at most this often. A busy desktop sends dozens
-/// of updates per second; rebuilding a Slint image for each one would spend the
-/// whole frame budget on redundant copies.
-const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// The smallest gap between two pushes. It is not a frame-rate limit: a tail is
+/// the end of one repaint, and publishing it immediately lets the frame rate
+/// follow the server instead of a client-side clock. This only stops one burst
+/// from being announced twice before the reader has moved on.
+const FRAME_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(4);
+
+/// A frame normally waits for the end of the burst it belongs to. Past this age
+/// it goes out anyway: a stream that never pauses (video, a progress bar in a
+/// loop) would otherwise hold the picture until the traffic stopped. One frame
+/// at 60 Hz is the budget — a continuous stream must not be capped at the
+/// leisurely rate of the safety valve.
+const FRAME_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// Everything needed to open a session.
 pub(crate) struct Config {
@@ -296,8 +304,9 @@ fn session_loop(
     }
     .build();
 
-    let mut last_push = std::time::Instant::now() - FRAME_INTERVAL;
-    let mut dirty = false;
+    let mut last_push = std::time::Instant::now() - FRAME_MIN_GAP;
+    // When the oldest unpainted change arrived, if there is one.
+    let mut pending: Option<std::time::Instant> = None;
     let (io_channel_id, user_channel_id) = (activation.io_channel_id(), activation.user_channel_id());
     // The size the tab wants, until the server has been told about it.
     let mut wanted: Option<(u16, u16)> = None;
@@ -342,7 +351,9 @@ fn session_loop(
                 .process_fastpath_input(&mut image, &events)
                 .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
             write_frames(outputs, &mut framed, meter)?;
-            dirty |= copy_damage(&mut stage, &image, frame);
+            if copy_damage(&mut stage, &image, frame) && pending.is_none() {
+                pending = Some(std::time::Instant::now());
+            }
         }
 
         // The desktop follows the shape of the tab. The frame is not reallocated
@@ -362,19 +373,22 @@ fn session_loop(
             }
         }
 
-        // Publish before waiting on the server. A pointer move is answered by
-        // the client itself — it composites the cursor into the image — so if
-        // the desktop is otherwise still there is no server traffic to ride on,
-        // and the cursor would not move until something else happened.
-        publish_if_due(on_event, &mut dirty, &mut last_push, meter);
+        // Not the tail: nothing has been read since the last PDU, so a push
+        // here would be the mid-repaint one. Only a frame that has waited past
+        // `FRAME_MAX_HOLD` goes out from this point.
+        publish_if_due(on_event, &mut pending, &mut last_push, meter, false);
 
         let (action, payload) = match framed.read_pdu() {
             Ok(frame) => frame,
-            // Nothing to read yet: go back and drain input.
+            // Nothing left to read: everything the server has sent so far has
+            // been folded into the buffer, so this is where the picture is
+            // whole. It is also how a client-side cursor move gets on screen —
+            // nothing came from the server, and the wait simply expires.
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     || error.kind() == std::io::ErrorKind::TimedOut =>
             {
+                publish_if_due(on_event, &mut pending, &mut last_push, meter, true);
                 continue;
             }
             Err(error) => return Err(format!("{}: {error}", t("连接已中断", "the connection was lost"))),
@@ -475,10 +489,14 @@ fn session_loop(
                 _ => {}
             }
         }
-        dirty |= copy_damage(&mut stage, &image, frame);
-        publish_if_due(on_event, &mut dirty, &mut last_push, meter);
+        if copy_damage(&mut stage, &image, frame) && pending.is_none() {
+            pending = Some(std::time::Instant::now());
+        }
 
         if terminated {
+            // The picture as it stood is the last thing worth showing, so it
+            // goes out now rather than waiting for a tail that never comes.
+            publish_if_due(on_event, &mut pending, &mut last_push, meter, true);
             return Ok(End::ServerClosed);
         }
     }
@@ -565,21 +583,40 @@ fn resize_image(image: &mut DecodedImage, frame: &Mutex<Frame>, width: u16, heig
     frame.seq = frame.seq.wrapping_add(1);
 }
 
-/// Tell the window there is something new to paint, at most once per interval.
-/// One push per interval is enough: the shared buffer already holds every
-/// update that arrived in the meantime, so a burst costs one repaint.
+/// Tell the window there is something new to paint.
+///
+/// Only at the end of a burst. A repaint arrives as a run of update PDUs — a
+/// window dragged across the desktop is dozens of them — and pushing after
+/// whichever one happened to land on the interval boundary put a half-painted
+/// desktop on screen: new content above, the old one below, a seam that moved
+/// with the traffic. `at_tail` is true when the connection had nothing left to
+/// read, which is the only moment the picture is known to be whole.
+///
+/// `pending` is when the oldest unpainted change arrived. A burst that never
+/// ends — video, a spinner — would otherwise keep the picture waiting, so past
+/// `FRAME_MAX_HOLD` it goes out anyway. The age of the *change* is what counts:
+/// measuring from the last push instead would fire on the first update after a
+/// quiet spell, which is exactly the moment a burst begins.
 fn publish_if_due(
     on_event: &dyn Fn(Event),
-    dirty: &mut bool,
+    pending: &mut Option<std::time::Instant>,
     last_push: &mut std::time::Instant,
     meter: &Meter,
+    at_tail: bool,
 ) {
-    if *dirty && last_push.elapsed() >= FRAME_INTERVAL {
-        on_event(Event::Frame);
-        meter.framed();
-        *last_push = std::time::Instant::now();
-        *dirty = false;
+    let Some(since) = *pending else {
+        return;
+    };
+    if last_push.elapsed() < FRAME_MIN_GAP {
+        return;
     }
+    if !at_tail && since.elapsed() < FRAME_MAX_HOLD {
+        return;
+    }
+    on_event(Event::Frame);
+    meter.framed();
+    *last_push = std::time::Instant::now();
+    *pending = None;
 }
 
 /// Fold one input into the batch waiting to be sent.
@@ -1153,5 +1190,47 @@ mod tests {
 
         report_end(Err("the connection was lost".to_string()), "10.0.0.2", &record);
         assert_eq!(seen.borrow().as_slice(), ["failed"]);
+    }
+
+    /// A repaint is a run of PDUs. Publishing in the middle of one put a
+    /// half-painted desktop on screen — new content above, the old below — so
+    /// only the tail is known to be whole.
+    #[test]
+    fn a_push_waits_for_the_end_of_the_burst() {
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        let pushes = Cell::new(0u32);
+        let on_event = |_: Event| pushes.set(pushes.get() + 1);
+        let meter = Meter::default();
+        let mut pending = Some(Instant::now());
+        let mut last_push = Instant::now() - FRAME_MIN_GAP;
+
+        publish_if_due(&on_event, &mut pending, &mut last_push, &meter, false);
+        assert_eq!(pushes.get(), 0, "a mid-burst update was painted");
+        assert!(pending.is_some(), "the pending change was dropped");
+
+        publish_if_due(&on_event, &mut pending, &mut last_push, &meter, true);
+        assert_eq!(pushes.get(), 1, "the tail was not published");
+        assert!(pending.is_none(), "the published change is still pending");
+        assert_eq!(meter.frames(), 1, "the frame meter missed the push");
+    }
+
+    /// A stream that never pauses — video, a spinner — must not hold the picture
+    /// forever. Once the oldest change is old enough it goes out without a tail.
+    #[test]
+    fn a_stream_that_never_pauses_still_makes_progress() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+
+        let pushes = Cell::new(0u32);
+        let on_event = |_: Event| pushes.set(pushes.get() + 1);
+        let meter = Meter::default();
+        let mut pending = Some(Instant::now() - FRAME_MAX_HOLD - Duration::from_millis(1));
+        let mut last_push = Instant::now() - FRAME_MIN_GAP;
+
+        publish_if_due(&on_event, &mut pending, &mut last_push, &meter, false);
+        assert_eq!(pushes.get(), 1, "an endless stream stalled the picture");
+        assert!(pending.is_none());
     }
 }
