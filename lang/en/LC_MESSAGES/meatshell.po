@@ -303,6 +303,9 @@ msgstr "Color"
 msgid "No color"
 msgstr "No color"
 
+msgid "New subgroup"
+msgstr "New subgroup"
+
 msgid "Status"
 msgstr "Status"
 

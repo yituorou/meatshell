@@ -365,7 +365,16 @@ fn list_sessions(arguments: &Value, frontend: Frontend) -> Result<Value> {
         .sessions()
         .iter()
         .filter(|session| exposed_to(session, frontend))
-        .filter(|session| args.group.map_or(true, |group| session.group == group))
+        // A folder filter includes its subfolders (#590): "prod" also lists
+        // sessions filed under "prod/db".
+        .filter(|session| {
+            args.group.map_or(true, |group| {
+                crate::config::group_in_subtree(
+                    &session.group,
+                    &crate::config::normalize_group_path(group),
+                )
+            })
+        })
         .map(safe_session)
         .collect();
     let mut result = json!({ "sessions": sessions });

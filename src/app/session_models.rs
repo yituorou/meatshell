@@ -206,13 +206,15 @@ fn build_session_rows(
     // Ordered list of display groups:
     //  - "default" only when there are ungrouped sessions (group == "")
     //  - named groups: explicit folders (incl. empty ones) ∪ sessions' groups,
-    //    de-duplicated, alphabetical.
+    //    plus the parents of nested ones, de-duplicated, in tree order (#590).
     let has_default = sessions.iter().any(|session| {
         (session.group.is_empty() || is_reserved_session_group(session.group.trim()))
             && matches(session)
     });
-    let mut named: Vec<String> = if searching {
-        sessions
+    let named: Vec<String> = if searching {
+        // Only folders holding a match — and their parents, so a match deep
+        // in the tree still shows where it lives.
+        let matched: Vec<String> = sessions
             .iter()
             .filter(|session| {
                 !session.group.is_empty()
@@ -220,12 +222,11 @@ fn build_session_rows(
                     && matches(session)
             })
             .map(|session| session.group.clone())
-            .collect()
+            .collect();
+        named_display_groups(&matched, &[])
     } else {
         named_display_groups(explicit_groups, sessions)
     };
-    named.sort_by_key(|g| g.to_lowercase());
-    named.dedup();
 
     let mut display_groups: Vec<String> = Vec::new();
     if has_default {
@@ -301,7 +302,10 @@ fn build_session_rows(
         // No alphabetical sort: the stored Vec order is the user's manual
         // order, maintained by drag-to-reorder (same convention as quick
         // commands). New sessions land at the end of their group.
-        if gs.is_empty() && !searching {
+        // While searching every listed folder holds a match somewhere below,
+        // so a folder without direct matches is a parent that still needs
+        // its header (#590).
+        if gs.is_empty() {
             rows.push(blank(group));
         } else {
             for (i, s) in gs.iter().enumerate() {
@@ -332,6 +336,15 @@ fn build_session_rows(
             }
         }
     }
+    // Tree placement (#590): nesting level, the folder's own name for its
+    // header, and whether a folder further up is closed — which hides the
+    // whole row, header included. Built-in and "default" rows are top level.
+    for row in &mut rows {
+        let group = row.group.to_string();
+        row.depth = group_depth(&group) as i32;
+        row.label = group_leaf(&group).into();
+        row.hidden = group_ancestors(&group).any(|folder| group_is_collapsed(folder));
+    }
     rows
 }
 
@@ -356,13 +369,26 @@ fn decorate_session_rows(
     sessions: &[Session],
     group_colors: &std::collections::BTreeMap<String, String>,
 ) {
-    let mut counts: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
-    for row in rows.iter().filter(|row| !row.id.is_empty()) {
-        *counts.entry(row.group.to_string()).or_default() += 1;
-    }
+    // Sessions per folder; a folder's count covers its whole subtree (#590).
+    let session_groups: Vec<String> = rows
+        .iter()
+        .filter(|row| !row.id.is_empty())
+        .map(|row| row.group.to_string())
+        .collect();
     for row in rows.iter_mut() {
-        row.group_count = counts.get(row.group.as_str()).copied().unwrap_or(0);
-        if let Some(color) = group_colors.get(row.group.as_str()).and_then(|c| label_color(c)) {
+        let group = row.group.to_string();
+        row.group_count = session_groups
+            .iter()
+            .filter(|g| group_in_subtree(g, &group))
+            .count() as i32;
+        // Own colour, else the nearest coloured parent's (#590), so a
+        // subtree reads as one family until a subfolder picks its own.
+        let own = group_colors.get(&group).and_then(|c| label_color(c));
+        row.group_own_color = own.is_some();
+        if let Some(color) = own.or_else(|| {
+            group_ancestors(&group)
+                .find_map(|folder| group_colors.get(folder).and_then(|c| label_color(c)))
+        }) {
             row.group_color = color;
             row.group_has_color = true;
         }
@@ -887,6 +913,51 @@ mod search_tests {
         value.host = host.into();
         value.group = group.into();
         value
+    }
+
+    #[test]
+    fn issue_590_nested_rows_are_tree_ordered_and_follow_collapsed_parents() {
+        let saved = vec![
+            session("1", "api", "10.0.0.1", "proj/dev"),
+            session("2", "db", "10.0.0.2", "proj/dev/db"),
+            session("3", "web", "10.0.0.3", "proj"),
+        ];
+        let groups = vec!["proj/test".to_string()];
+        let collapsed = vec!["proj/dev".to_string()];
+        let mut rows = build_session_rows(&saved, &groups, Some(&collapsed), &[], "");
+        let mut colors = std::collections::BTreeMap::new();
+        colors.insert("proj".to_string(), "#30a46c".to_string());
+        decorate_session_rows(&mut rows, &saved, &colors);
+
+        let order: Vec<_> = rows.iter().map(|r| (r.group.as_str(), r.id.as_str())).collect();
+        assert_eq!(
+            order,
+            [("proj", "3"), ("proj/dev", "1"), ("proj/dev/db", "2"), ("proj/test", "")]
+        );
+        let row = |group: &str| rows.iter().find(|r| r.group.as_str() == group).unwrap();
+        assert_eq!(row("proj/dev/db").depth, 2);
+        assert_eq!(row("proj/dev/db").label.as_str(), "db");
+        assert!(row("proj/dev").collapsed && !row("proj/dev").hidden);
+        assert!(row("proj/dev/db").hidden, "a closed parent hides its subfolders");
+        assert!(!row("proj/test").hidden);
+        // Counts cover the subtree; colours inherit until a folder has its own.
+        assert_eq!(row("proj").group_count, 3);
+        assert_eq!(row("proj/dev").group_count, 2);
+        assert_eq!(row("proj/test").group_count, 0);
+        assert!(row("proj/dev/db").group_has_color && !row("proj/dev/db").group_own_color);
+        assert!(row("proj").group_own_color);
+    }
+
+    #[test]
+    fn issue_590_search_keeps_the_parents_of_a_deep_match() {
+        let saved = vec![
+            session("1", "api", "10.0.0.1", "proj/dev"),
+            session("2", "other", "10.0.0.2", "misc"),
+        ];
+        let rows = build_session_rows(&saved, &[], None, &[], "api");
+        let order: Vec<_> = rows.iter().map(|r| (r.group.as_str(), r.id.as_str())).collect();
+        assert_eq!(order, [("proj", ""), ("proj/dev", "1")]);
+        assert!(rows.iter().all(|r| !r.hidden && !r.collapsed));
     }
 
     #[test]

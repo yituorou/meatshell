@@ -50,7 +50,7 @@ fn base_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "group": { "type": "string", "description": "Optional exact session group filter." }
+                    "group": { "type": "string", "description": "Optional session group filter. Groups nest as paths such as \"prod/db\"; a group also matches its subgroups." }
                 },
                 "additionalProperties": false
             }

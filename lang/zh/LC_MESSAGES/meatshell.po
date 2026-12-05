@@ -303,6 +303,9 @@ msgstr "颜色"
 msgid "No color"
 msgstr "无颜色"
 
+msgid "New subgroup"
+msgstr "新建子分组"
+
 msgid "Status"
 msgstr "运行状态"
 

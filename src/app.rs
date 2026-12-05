@@ -128,7 +128,9 @@ use tokio::runtime::Runtime;
 
 use crate::app::core::{AppCore, TabRoute, TabRoutes, WindowRegistry, WindowState};
 use crate::config::{
-    is_reserved_session_group, named_display_groups, AuthMethod, ConfigStore, OutputHighlightRule,
+    group_ancestors, group_depth, group_in_subtree, group_leaf, group_parent,
+    is_reserved_session_group, named_display_groups, normalize_group_path, AuthMethod, ConfigStore,
+    OutputHighlightRule,
     Secret, Session, SessionKind, SessionLogMode,
 };
 use crate::i18n::t;

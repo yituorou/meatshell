@@ -21,7 +21,19 @@ export struct SessionInfo {
     has-color: bool,      // false → no colour of its own
     group-color: color,   // the folder's label colour
     group-has-color: bool,
-    group-count: int,     // saved/built-in sessions in this row's folder
+    group-count: int,     // sessions anywhere in this row's folder subtree
+    group-own-color: bool, // group-color is the folder's own, not inherited
+    // Nested folders (#590) — `group` is a path such as "Project/dev".
+    depth: int,           // nesting level of the row's folder, 0 = top
+    label: string,        // the folder's own name ("dev"), for its header
+    hidden: bool,         // a folder further up is collapsed → hide the row
+}
+
+// Indent per nesting level (#590). Capped so a deep tree still leaves room
+// for names in the narrow docked list.
+global TreeIndent {
+    out property <length> step: 16px;
+    out property <int> max-levels: 6;
 }
 
 // One entry of the label-colour palette (#561). The hex string is what gets
@@ -496,7 +508,8 @@ export component Welcome inherits Rectangle {
     property <bool> list-dragging: false;
     callback toggle-group(string /* group */);
     callback new-group();
-    callback edit-group(string /* current-name */);
+    callback edit-group(string /* path */, string /* own name */);
+    callback new-subgroup(string /* parent path */);
     callback delete-group(string /* name */);
     // Label colours (#561): "#rrggbb", or "" to clear.
     callback set-session-color(string /* id */, string /* color */);
@@ -805,7 +818,8 @@ export component Welcome inherits Rectangle {
                     for session[i] in sessions : VerticalLayout {
                         // Exclude hidden rows from layout spacing while a group
                         // is collapsed; keep its first row for the group header.
-                        visible: session.group-header != "" || !session.collapsed;
+                        visible: !session.hidden
+                            && (session.group-header != "" || !session.collapsed);
                         padding-top: self.visible && i > 0 ? 2px : 0px;
                         spacing: 2px;
                         // Group header on the first row of each group (#41).
@@ -817,12 +831,27 @@ export component Welcome inherits Rectangle {
                         // session rows beneath it.
                         if session.group-header != "" : Rectangle {
                             height: 28px;
-                            // Air above every folder but the first one.
-                            property <length> gap: i > 0 ? 6px : 0px;
+                            // Air above every folder but the first one;
+                            // subfolders sit closer to their parent.
+                            property <length> gap: i == 0 ? 0px : session.depth > 0 ? 3px : 6px;
+                            // Nesting indent (#590).
+                            property <length> indent: TreeIndent.step * min(session.depth, TreeIndent.max-levels);
                             // Right-click popup anchor.
                             property <length> gmx;
                             property <length> gmy;
+                            // A subfolder continues its parent's guide line.
+                            if session.depth > 0 : Rectangle {
+                                x: parent.indent - TreeIndent.step + 9px;
+                                y: -2px;
+                                width: session.group-has-color ? 2px : 1px;
+                                height: parent.height + 2px;
+                                background: session.group-has-color
+                                    ? session.group-color.with-alpha(0.55)
+                                    : Theme.border-subtle;
+                            }
                             grp-band := Rectangle {
+                                x: parent.indent;
+                                width: parent.width - parent.indent;
                                 y: parent.gap;
                                 height: parent.height - parent.gap;
                                 border-radius: Theme.radius-sm;
@@ -861,7 +890,7 @@ export component Welcome inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: session.group-header;
+                                        text: session.label;
                                         color: Theme.text-primary;
                                         font-size: Theme.fs-sm;
                                         font-weight: 600;
@@ -908,7 +937,8 @@ export component Welcome inherits Rectangle {
                                 x: gmx;
                                 y: gmy;
                                 width: 172px;
-                                // edit + colour + new always; delete only for an empty group.
+                                // edit + colour + new always; subgroup for user folders;
+                                // delete only when nothing is filed in the subtree.
                                 height: grp-menu-vl.preferred-height;
                                 Rectangle {
                                     background: Theme.popup-bg;
@@ -925,7 +955,7 @@ export component Welcome inherits Rectangle {
                                             height: 28px;
                                             border-radius: Theme.radius-sm;
                                             background: eg-ta.has-hover ? Theme.bg-hover : transparent;
-                                            eg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.edit-group(session.group); } }
+                                            eg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.edit-group(session.group, session.label); } }
                                             HorizontalLayout {
                                                 padding-left: 10px; spacing: 8px;
                                                 Text { text: "\u{E3C9}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
@@ -941,13 +971,14 @@ export component Welcome inherits Rectangle {
                                             Text { text: @tr("Color"); color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; horizontal-stretch: 1; }
                                         }
                                         LabelColorPicker {
-                                            has-current: session.group-has-color;
+                                            has-current: session.group-own-color;
                                             current: session.group-color;
                                             picked(c) => { root.set-group-color(session.group, c); }
                                         }
                                         Rectangle { height: 1px; background: Theme.border-subtle; }
-                                        // Delete group — only when it has no sessions (id == "")
-                                        if session.id == "" : Rectangle {
+                                        // Delete group — only when no session is filed
+                                        // anywhere beneath it (subfolders go with it).
+                                        if session.group-count == 0 : Rectangle {
                                             height: 28px;
                                             border-radius: Theme.radius-sm;
                                             background: dg-ta.has-hover ? #cc333320 : transparent;
@@ -956,6 +987,19 @@ export component Welcome inherits Rectangle {
                                                 padding-left: 10px; spacing: 8px;
                                                 Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
                                                 Text { text: @tr("Delete group"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
+                                            }
+                                        }
+                                        // New subgroup inside this folder (#590). Not for
+                                        // "default", which only stands for ungrouped.
+                                        if session.group != "default" : Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius-sm;
+                                            background: nsg-ta.has-hover ? Theme.bg-hover : transparent;
+                                            nsg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.new-subgroup(session.group); } }
+                                            HorizontalLayout {
+                                                padding-left: 10px; spacing: 8px;
+                                                Text { text: "\u{E5DA}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                Text { text: @tr("New subgroup"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
                                             }
                                         }
                                         // New group
@@ -979,9 +1023,10 @@ export component Welcome inherits Rectangle {
                         if session.id != "" && !session.collapsed : HorizontalLayout {
                             spacing: 0px;
                             Rectangle {
-                                width: 16px;
+                                // One level deeper than the folder (#590).
+                                width: TreeIndent.step * (min(session.depth, TreeIndent.max-levels) + 1);
                                 Rectangle {
-                                    x: 9px;
+                                    x: TreeIndent.step * min(session.depth, TreeIndent.max-levels) + 9px;
                                     width: session.group-has-color ? 2px : 1px;
                                     // Bridge the 2px row gap so the guide is continuous.
                                     y: -2px;

@@ -1073,10 +1073,12 @@ export component AppWindow inherits Window {
     // Group create / rename dialog (#41).
     in-out property <bool> group-dialog-open: false;
     in-out property <string> group-dialog-orig;    // "" = create, else rename
+    // Create inside this folder path ("" = top level) (#590).
+    in-out property <string> group-dialog-parent;
     in-out property <string> group-dialog-name;
     in-out property <string> group-dialog-error;
     callback delete-group(string /* name */);
-    callback submit-group(string /* orig */, string /* name */) -> string;
+    callback submit-group(string /* orig */, string /* parent */, string /* name */) -> string;
     callback toggle-theme();               // flip dark ↔ light
     // Session sync / broadcast input (#78 pt.4): mirror keystrokes to every
     // online session. Default off (it types into ALL sessions at once).
@@ -2194,13 +2196,23 @@ export component AppWindow inherits Window {
                     toggle-group(group) => { root.toggle-group(group); }
                     new-group => {
                         root.group-dialog-orig = "";
+                        root.group-dialog-parent = "";
                         root.group-dialog-name = "";
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
-                    edit-group(name) => {
-                        root.group-dialog-orig = name;
-                        root.group-dialog-name = name;
+                    new-subgroup(parent) => {
+                        root.group-dialog-orig = "";
+                        root.group-dialog-parent = parent;
+                        root.group-dialog-name = "";
+                        root.group-dialog-error = "";
+                        root.group-dialog-open = true;
+                    }
+                    // Rename edits the folder's own name; it stays where it is (#590).
+                    edit-group(path, own-name) => {
+                        root.group-dialog-orig = path;
+                        root.group-dialog-parent = "";
+                        root.group-dialog-name = own-name;
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
@@ -2603,13 +2615,23 @@ export component AppWindow inherits Window {
                         toggle-group(group) => { root.toggle-group(group); }
                         new-group => {
                             root.group-dialog-orig = "";
+                            root.group-dialog-parent = "";
                             root.group-dialog-name = "";
                             root.group-dialog-error = "";
                             root.group-dialog-open = true;
                         }
-                        edit-group(name) => {
-                            root.group-dialog-orig = name;
-                            root.group-dialog-name = name;
+                        new-subgroup(parent) => {
+                            root.group-dialog-orig = "";
+                            root.group-dialog-parent = parent;
+                            root.group-dialog-name = "";
+                            root.group-dialog-error = "";
+                            root.group-dialog-open = true;
+                        }
+                        // Rename edits the folder's own name; it stays where it is (#590).
+                        edit-group(path, own-name) => {
+                            root.group-dialog-orig = path;
+                            root.group-dialog-parent = "";
+                            root.group-dialog-name = own-name;
                             root.group-dialog-error = "";
                             root.group-dialog-open = true;
                         }
@@ -3263,13 +3285,23 @@ export component AppWindow inherits Window {
                     toggle-group(group) => { root.toggle-group(group); }
                     new-group => {
                         root.group-dialog-orig = "";
+                        root.group-dialog-parent = "";
                         root.group-dialog-name = "";
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
-                    edit-group(name) => {
-                        root.group-dialog-orig = name;
-                        root.group-dialog-name = name;
+                    new-subgroup(parent) => {
+                        root.group-dialog-orig = "";
+                        root.group-dialog-parent = parent;
+                        root.group-dialog-name = "";
+                        root.group-dialog-error = "";
+                        root.group-dialog-open = true;
+                    }
+                    // Rename edits the folder's own name; it stays where it is (#590).
+                    edit-group(path, own-name) => {
+                        root.group-dialog-orig = path;
+                        root.group-dialog-parent = "";
+                        root.group-dialog-name = own-name;
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
@@ -4181,7 +4213,7 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 340px;
-            height: 208px;
+            height: root.group-dialog-parent != "" ? 232px : 208px;
             background: Theme.popup-bg;
             border-radius: Theme.radius-md;
             border-width: 1px;
@@ -4194,12 +4226,21 @@ export component AppWindow inherits Window {
                 padding: 18px;
                 spacing: 12px;
                 Text {
-                    text: root.group-dialog-orig == ""
-                        ? (root.lang-en ? "New group" : "新建分组")
-                        : (root.lang-en ? "Edit group" : "编辑分组");
+                    text: root.group-dialog-orig != ""
+                        ? (root.lang-en ? "Edit group" : "编辑分组")
+                        : root.group-dialog-parent != ""
+                        ? (root.lang-en ? "New subgroup" : "新建子分组")
+                        : (root.lang-en ? "New group" : "新建分组");
                     color: Theme.text-primary;
                     font-size: Theme.fs-lg;
                     font-weight: 700;
+                }
+                // Where a new subgroup will live (#590).
+                if root.group-dialog-parent != "" : Text {
+                    text: (root.lang-en ? "Inside: " : "位于：") + root.group-dialog-parent;
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-sm;
+                    overflow: elide;
                 }
                 Text {
                     text: @tr("Group name");
@@ -4216,6 +4257,7 @@ export component AppWindow inherits Window {
                         if (root.group-dialog-name != "") {
                             root.group-dialog-error = root.submit-group(
                                 root.group-dialog-orig,
+                                root.group-dialog-parent,
                                 root.group-dialog-name,
                             );
                             if (root.group-dialog-error == "") {
@@ -4245,6 +4287,7 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.group-dialog-error = root.submit-group(
                                 root.group-dialog-orig,
+                                root.group-dialog-parent,
                                 root.group-dialog-name,
                             );
                             if (root.group-dialog-error == "") {

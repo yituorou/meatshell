@@ -775,9 +775,9 @@ pub(super) fn wire_session_callbacks(
         });
     }
 
-    // Collapse / expand a group in the welcome list (#41). Toggling flips the
-    // `collapsed` flag on every row of that group in place — no full re-sync —
-    // so the open/closed state stays put until the list is actually rebuilt.
+    // Collapse / expand a group in the welcome list (#41). The state is
+    // stored first and the rows re-derived in place (same row count), so
+    // nested folders below follow their parent (#590).
     {
         let weak = window.as_weak();
         let store = store.clone();
@@ -792,25 +792,12 @@ pub(super) fn wire_session_callbacks(
             }
             use slint::Model as _;
             let target = group.to_string();
-            let n = sessions_model.row_count();
-            // New state = the opposite of the group's first row.
-            let mut new_state = false;
-            for i in 0..n {
-                if let Some(row) = sessions_model.row_data(i) {
-                    if row.group.as_str() == target {
-                        new_state = !row.collapsed;
-                        break;
-                    }
-                }
-            }
-            for i in 0..n {
-                if let Some(mut row) = sessions_model.row_data(i) {
-                    if row.group.as_str() == target {
-                        row.collapsed = new_state;
-                        sessions_model.set_row_data(i, row);
-                    }
-                }
-            }
+            // New state = the opposite of the group's current one.
+            let new_state = !(0..sessions_model.row_count())
+                .filter_map(|i| sessions_model.row_data(i))
+                .find(|row| row.group.as_str() == target)
+                .map(|row| row.collapsed)
+                .unwrap_or(false);
             {
                 let mut store = store.borrow_mut();
                 store.set_session_group_collapsed(&target, new_state);
@@ -818,6 +805,14 @@ pub(super) fn wire_session_callbacks(
                     tracing::warn!("failed to save Quick Connect folder state: {err:#}");
                 }
             }
+            // Collapsing hides every subfolder too (#590), so re-derive the
+            // rows. The row count never changes on collapse (rows are hidden,
+            // not removed), so this stays an in-place update.
+            let query = weak
+                .upgrade()
+                .map(|w| w.get_host_search_query().to_string())
+                .unwrap_or_default();
+            refresh_session_rows_in_place(&store.borrow(), &sessions_model, &query);
             if let Some(w) = weak.upgrade() {
                 let _ = w.get_sessions();
             }
@@ -830,14 +825,34 @@ pub(super) fn wire_session_callbacks(
         let store = store.clone();
         let sessions_model = sessions_model.clone();
         let registry = registry.clone();
-        window.on_submit_group(move |orig: SharedString, name: SharedString| {
-            let trimmed = name.trim();
+        window.on_submit_group(move |orig: SharedString, parent: SharedString, name: SharedString| {
+            // The dialog edits one folder's own name; the full path is
+            // composed here (#590). Create: inside `parent` ("" = top level).
+            // Rename: the folder stays under its current parent. A "/" in the
+            // name nests further, like typing a path.
+            let base = if orig.is_empty() {
+                parent.to_string()
+            } else {
+                group_parent(orig.as_str()).unwrap_or("").to_string()
+            };
+            let leaf = normalize_group_path(name.as_str());
+            let target = if base.is_empty() || leaf.is_empty() {
+                leaf.clone()
+            } else {
+                format!("{base}/{leaf}")
+            };
+            let trimmed = target.as_str();
             let error = {
                 let s = store.borrow();
-                if trimmed.is_empty() {
+                if leaf.is_empty() {
                     Some(t("请输入分组名称", "Enter a group name"))
                 } else if is_reserved_session_group(trimmed) {
                     Some(t("该名称为系统保留分组", "This group name is reserved"))
+                } else if !orig.is_empty()
+                    && trimmed != orig.as_str()
+                    && group_in_subtree(trimmed, orig.as_str())
+                {
+                    Some(t("不能把分组移动到它自己里面", "A group cannot be moved into itself"))
                 } else if (orig.is_empty() || !trimmed.eq_ignore_ascii_case(orig.as_str()))
                     && s.session_group_exists(trimmed)
                 {
@@ -853,6 +868,13 @@ pub(super) fn wire_session_callbacks(
                 let mut s = store.borrow_mut();
                 if orig.is_empty() {
                     s.add_group(trimmed.to_string());
+                    // Open the folders above a new subgroup, so it shows up
+                    // where it was created instead of inside a closed parent.
+                    if !base.is_empty() {
+                        for folder in std::iter::once(base.as_str()).chain(group_ancestors(&base)) {
+                            s.set_session_group_collapsed(folder, false);
+                        }
+                    }
                 } else {
                     s.rename_group(orig.as_str(), trimmed.to_string());
                 }
