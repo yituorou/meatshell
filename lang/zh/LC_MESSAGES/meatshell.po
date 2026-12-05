@@ -297,6 +297,12 @@ msgstr "分组名称"
 msgid "Move to"
 msgstr "移动到"
 
+msgid "Color"
+msgstr "颜色"
+
+msgid "No color"
+msgstr "无颜色"
+
 msgid "Status"
 msgstr "运行状态"
 

@@ -16,6 +16,87 @@ export struct SessionInfo {
     group-header: string, // set on the first row of each group → render a header
     collapsed: bool,      // group is collapsed → this session row is hidden
     builtin: bool,        // built-in local shell, not a saved server session
+    // Presentation (#561) — filled by Rust after the rows are grouped.
+    color: color,         // this session's own label colour
+    has-color: bool,      // false → no colour of its own
+    group-color: color,   // the folder's label colour
+    group-has-color: bool,
+    group-count: int,     // saved/built-in sessions in this row's folder
+}
+
+// One entry of the label-colour palette (#561). The hex string is what gets
+// stored; Slint cannot turn a string into a colour, so both travel together.
+struct LabelSwatch {
+    hex: string,
+    tint: color,
+}
+
+// Fixed palette: picked to stay readable on both the light and dark skins.
+// An empty hex is the "no colour" entry.
+global LabelPalette {
+    out property <[LabelSwatch]> swatches: [
+        { hex: "#e5484d", tint: #e5484d },   // red
+        { hex: "#f76b15", tint: #f76b15 },   // orange
+        { hex: "#e2a336", tint: #e2a336 },   // amber
+        { hex: "#30a46c", tint: #30a46c },   // green
+        { hex: "#12a594", tint: #12a594 },   // teal
+        { hex: "#3e63dd", tint: #3e63dd },   // blue
+        { hex: "#8e4ec6", tint: #8e4ec6 },   // purple
+        { hex: "#d6409f", tint: #d6409f },   // pink
+    ];
+}
+
+// --- LabelColorPicker -------------------------------------------------------
+// A row of colour dots for the session / folder context menus (#561). The
+// current colour is ringed; the last dot clears it.
+component LabelColorPicker inherits HorizontalLayout {
+    in property <bool> has-current;
+    in property <color> current;
+    callback picked(string /* "#rrggbb" or "" */);
+
+    padding-left: 10px;
+    padding-right: 6px;
+    spacing: 2px;
+    height: 24px;
+
+    for sw in LabelPalette.swatches : Rectangle {
+        width: 14px;
+        height: 14px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 7px;
+        background: sw.tint;
+        border-width: (root.has-current && root.current == sw.tint) ? 2px
+            : (sw-ta.has-hover ? 1px : 0px);
+        border-color: Theme.text-primary;
+        sw-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(sw.hex); }
+        }
+    }
+    // "No colour": an outlined dot with a slash.
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 7px;
+        background: none-ta.has-hover ? Theme.bg-hover : transparent;
+        border-width: 1px;
+        border-color: !root.has-current ? Theme.text-primary : Theme.border-strong;
+        accessible-role: button;
+        accessible-label: @tr("No color");
+        Text {
+            text: "\u{E14B}";   // block
+            font-family: "Material Icons";
+            color: Theme.text-muted;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        none-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(""); }
+        }
+    }
 }
 
 // --- SessionRow ------------------------------------------------------------
@@ -26,6 +107,7 @@ component SessionRow inherits Rectangle {
     callback edit();
     callback duplicate();
     callback move-to-group(string);
+    callback set-color(string);
     callback remove();
     // Drag-to-reorder: direction -1 = up, 1 = down. Emitted once per row-hop.
     callback reorder(int) -> bool;
@@ -51,6 +133,9 @@ component SessionRow inherits Rectangle {
     // the model) and clear it instead of leaving the card lifted.
     in property <bool> list-dragging: false;
     property <bool> system-row: root.session.builtin;
+    // Label colour for the icon (#561): the session's own, else its folder's.
+    property <bool> tinted: root.session.has-color || root.session.group-has-color;
+    property <color> tint: root.session.has-color ? root.session.color : root.session.group-color;
     // Local gesture state: this instance received the press and drives the
     // drag (it keeps the pointer grab across in-place model updates).
     property <bool> pressing: false;
@@ -144,7 +229,7 @@ component SessionRow inherits Rectangle {
     ctx-menu := PopupWindow {
         x: ctx-x;
         y: ctx-y;
-        width: 140px;
+        width: 172px;
         // Height follows the content so a variable number of "move to" rows fit.
         height: menu-vl.preferred-height;
 
@@ -192,6 +277,20 @@ component SessionRow inherits Rectangle {
                         Text { text: "\u{E14D}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
                         Text { text: @tr("Duplicate"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
                     }
+                }
+
+                // Label colour (#561)
+                if !root.system-row : HorizontalLayout {
+                    padding-left: 10px;
+                    padding-top: 2px;
+                    spacing: 6px;
+                    Text { text: "\u{E40A}"; font-family: "Material Icons"; color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; }
+                    Text { text: @tr("Color"); color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; horizontal-stretch: 1; }
+                }
+                if !root.system-row : LabelColorPicker {
+                    has-current: root.session.has-color;
+                    current: root.session.color;
+                    picked(c) => { root.set-color(c); }
                 }
 
                 // Delete (red tint)
@@ -261,6 +360,17 @@ component SessionRow inherits Rectangle {
         animate background { duration: 120ms; }
         animate drop-shadow-blur { duration: 120ms; }
 
+        // A session's own colour also marks the row's leading edge (#561),
+        // so it reads at a glance even where the icon is small.
+        if root.session.has-color : Rectangle {
+            x: 0;
+            y: 6px;
+            width: 3px;
+            height: parent.height - 12px;
+            border-radius: 1.5px;
+            background: root.session.color;
+        }
+
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -270,11 +380,11 @@ component SessionRow inherits Rectangle {
             width: 18px; height: 18px;
             y: (parent.height - self.height) / 2;
             border-radius: 3px;
-            background: Theme.bg-elevated;
+            background: root.tinted ? root.tint.with-alpha(0.18) : Theme.bg-elevated;
             Text {
                 text: root.system-row ? "\u{E30A}" : "\u{E875}";   // terminal / server
                 font-family: "Material Icons";
-                color: Theme.text-secondary;
+                color: root.tinted ? root.tint : Theme.text-secondary;
                 font-size: Theme.fs-sm;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -388,6 +498,9 @@ export component Welcome inherits Rectangle {
     callback new-group();
     callback edit-group(string /* current-name */);
     callback delete-group(string /* name */);
+    // Label colours (#561): "#rrggbb", or "" to clear.
+    callback set-session-color(string /* id */, string /* color */);
+    callback set-group-color(string /* group */, string /* color */);
     callback remove-session(string);
     callback search-changed(string);
     // Recent connections, shown as a shelf on the full page (not in compact
@@ -697,43 +810,84 @@ export component Welcome inherits Rectangle {
                         spacing: 2px;
                         // Group header on the first row of each group (#41).
                         // Click anywhere on it to collapse / expand the group.
+                        // A folder header reads as a container (#561): a
+                        // tinted band in the folder's colour (or the elevated
+                        // surface), primary-coloured name, open/closed folder
+                        // glyph and a count, so it never blends into the
+                        // session rows beneath it.
                         if session.group-header != "" : Rectangle {
-                            height: 26px;
+                            height: 28px;
+                            // Air above every folder but the first one.
+                            property <length> gap: i > 0 ? 6px : 0px;
                             // Right-click popup anchor.
                             property <length> gmx;
                             property <length> gmy;
-                            HorizontalLayout {
-                                padding-top: 6px;
-                                padding-left: 4px;
-                                spacing: 4px;
-                                // Collapse chevron — shown for every group, empty
-                                // folders included, so they line up and can be
-                                // toggled (an empty group just expands to nothing).
-                                Text {
-                                    text: session.collapsed ? "\u{E5CC}" : "\u{E5CF}";
-                                    font-family: "Material Icons";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-sm;
-                                    vertical-alignment: center;
+                            grp-band := Rectangle {
+                                y: parent.gap;
+                                height: parent.height - parent.gap;
+                                border-radius: Theme.radius-sm;
+                                background: grp-ta.has-hover ? Theme.bg-hover
+                                    : session.group-has-color ? session.group-color.with-alpha(0.12)
+                                    // Text-derived wash: same weight on light and dark skins.
+                                    : Theme.text-primary.with-alpha(0.07);
+                                animate background { duration: 120ms; }
+                                // Folder colour marks the band's leading edge.
+                                if session.group-has-color : Rectangle {
+                                    x: 0;
+                                    width: 3px;
+                                    border-radius: 1.5px;
+                                    background: session.group-color;
                                 }
-                                Text {
-                                    text: "\u{E2C7}";   // folder glyph
-                                    font-family: "Material Icons";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-sm;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: session.group-header;
-                                    color: Theme.text-muted;
-                                    font-size: Theme.fs-xs;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;       // fill → text stays left
-                                    horizontal-alignment: left;
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 8px;
+                                    spacing: 4px;
+                                    // Collapse chevron — shown for every group, empty
+                                    // folders included, so they line up and can be
+                                    // toggled (an empty group just expands to nothing).
+                                    Text {
+                                        text: session.collapsed ? "\u{E5CC}" : "\u{E5CF}";
+                                        font-family: "Material Icons";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        // folder / folder_open
+                                        text: session.collapsed ? "\u{E2C7}" : "\u{E2C8}";
+                                        font-family: "Material Icons";
+                                        color: session.group-has-color ? session.group-color : Theme.accent;
+                                        font-size: Theme.fs-md;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: session.group-header;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-sm;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;       // fill → text stays left
+                                        horizontal-alignment: left;
+                                        overflow: elide;
+                                    }
+                                    // Session count pill.
+                                    if session.group-count > 0 : Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 16px;
+                                        width: max(18px, count-txt.preferred-width + 10px);
+                                        border-radius: 8px;
+                                        background: Theme.bg-root.with-alpha(0.7);
+                                        count-txt := Text {
+                                            text: session.group-count;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.fs-xs;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
-                            TouchArea {
+                            grp-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 // Left-click toggles collapse (any group, incl.
                                 // empty); right-click opens the group menu.
@@ -753,9 +907,9 @@ export component Welcome inherits Rectangle {
                             grp-menu := PopupWindow {
                                 x: gmx;
                                 y: gmy;
-                                width: 140px;
-                                // edit + new always; delete only for an empty group.
-                                height: (session.id == "" ? 3 : 2) * 28px + 9px;
+                                width: 172px;
+                                // edit + colour + new always; delete only for an empty group.
+                                height: grp-menu-vl.preferred-height;
                                 Rectangle {
                                     background: Theme.popup-bg;
                                     border-radius: Theme.radius-sm;
@@ -763,7 +917,7 @@ export component Welcome inherits Rectangle {
                                     border-color: Theme.border-strong;
                                     drop-shadow-blur: 10px;
                                     drop-shadow-color: #00000050;
-                                    VerticalLayout {
+                                    grp-menu-vl := VerticalLayout {
                                         padding: 4px;
                                         spacing: 1px;
                                         // Edit (rename) group
@@ -778,6 +932,20 @@ export component Welcome inherits Rectangle {
                                                 Text { text: @tr("Edit group"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
                                             }
                                         }
+                                        // Folder label colour (#561)
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-top: 2px;
+                                            spacing: 6px;
+                                            Text { text: "\u{E40A}"; font-family: "Material Icons"; color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; }
+                                            Text { text: @tr("Color"); color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; horizontal-stretch: 1; }
+                                        }
+                                        LabelColorPicker {
+                                            has-current: session.group-has-color;
+                                            current: session.group-color;
+                                            picked(c) => { root.set-group-color(session.group, c); }
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border-subtle; }
                                         // Delete group — only when it has no sessions (id == "")
                                         if session.id == "" : Rectangle {
                                             height: 28px;
@@ -806,29 +974,49 @@ export component Welcome inherits Rectangle {
                                 }
                             }
                         }
-                        if session.id != "" && !session.collapsed : SessionRow {
-                            session: session;
-                            compact: root.compact;
-                            all-sessions: root.sessions;
-                            // Drag-reorder is meaningless while the list is a
-                            // filtered subset, and system rows can't move.
-                            // (Whitespace-only queries never reach here: the
-                            // search handler normalizes them to "".)
-                            reorder-enabled: root.search-query == "" && !session.builtin;
-                            drag-target: root.list-dragging && root.drag-id == session.id;
-                            list-dragging: root.list-dragging;
-                            connect => { root.connect-session(session.id); }
-                            edit => { root.edit-session(session.id); }
-                            duplicate => { root.duplicate-session(session.id); }
-                            move-to-group(g) => { root.move-session(session.id, g); }
-                            reorder(dir) => { return root.reorder-session(root.drag-id, dir); }
-                            drag-start => { root.drag-id = session.id; root.list-dragging = true; }
-                            drag-end => {
-                                root.list-dragging = false;
-                                root.drag-id = "";
-                                root.reorder-end();
+                        // Sessions sit one level in under their folder, on a
+                        // guide line in the folder's colour (#561).
+                        if session.id != "" && !session.collapsed : HorizontalLayout {
+                            spacing: 0px;
+                            Rectangle {
+                                width: 16px;
+                                Rectangle {
+                                    x: 9px;
+                                    width: session.group-has-color ? 2px : 1px;
+                                    // Bridge the 2px row gap so the guide is continuous.
+                                    y: -2px;
+                                    height: parent.height + 2px;
+                                    background: session.group-has-color
+                                        ? session.group-color.with-alpha(0.55)
+                                        : Theme.border-subtle;
+                                }
                             }
-                            remove => { root.remove-session(session.id); }
+                            SessionRow {
+                                horizontal-stretch: 1;
+                                session: session;
+                                compact: root.compact;
+                                all-sessions: root.sessions;
+                                // Drag-reorder is meaningless while the list is a
+                                // filtered subset, and system rows can't move.
+                                // (Whitespace-only queries never reach here: the
+                                // search handler normalizes them to "".)
+                                reorder-enabled: root.search-query == "" && !session.builtin;
+                                drag-target: root.list-dragging && root.drag-id == session.id;
+                                list-dragging: root.list-dragging;
+                                connect => { root.connect-session(session.id); }
+                                edit => { root.edit-session(session.id); }
+                                duplicate => { root.duplicate-session(session.id); }
+                                move-to-group(g) => { root.move-session(session.id, g); }
+                                set-color(c) => { root.set-session-color(session.id, c); }
+                                reorder(dir) => { return root.reorder-session(root.drag-id, dir); }
+                                drag-start => { root.drag-id = session.id; root.list-dragging = true; }
+                                drag-end => {
+                                    root.list-dragging = false;
+                                    root.drag-id = "";
+                                    root.reorder-end();
+                                }
+                                remove => { root.remove-session(session.id); }
+                            }
                         }
                     }
                     }

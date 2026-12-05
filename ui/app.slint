@@ -1431,6 +1431,9 @@ export component AppWindow inherits Window {
     callback edit-session(string /* session-id */);
     callback duplicate-session(string /* session-id */);
     callback move-session(string /* session-id */, string /* group */);
+    // Quick Connect label colours (#561): "#rrggbb", or "" to clear.
+    callback set-session-color(string /* session-id */, string /* color */);
+    callback set-group-color(string /* group */, string /* color */);
     callback reorder-session(string /* session-id */, int /* dir: -1 up, 1 down */) -> bool;
     callback reorder-session-end();
     callback toggle-group(string /* group */);
@@ -2184,6 +2187,8 @@ export component AppWindow inherits Window {
                     edit-session(id) => { root.edit-session(id); }
                     duplicate-session(id) => { root.duplicate-session(id); }
                     move-session(id, group) => { root.move-session(id, group); }
+                    set-session-color(id, c) => { root.set-session-color(id, c); }
+                    set-group-color(g, c) => { root.set-group-color(g, c); }
                     reorder-session(id, dir) => { return root.reorder-session(id, dir); }
                     reorder-end => { root.reorder-session-end(); }
                     toggle-group(group) => { root.toggle-group(group); }
@@ -2591,6 +2596,8 @@ export component AppWindow inherits Window {
                         edit-session(id) => { root.edit-session(id); }
                         duplicate-session(id) => { root.duplicate-session(id); }
                         move-session(id, group) => { root.move-session(id, group); }
+                        set-session-color(id, c) => { root.set-session-color(id, c); }
+                        set-group-color(g, c) => { root.set-group-color(g, c); }
                         reorder-session(id, dir) => { return root.reorder-session(id, dir); }
                         reorder-end => { root.reorder-session-end(); }
                         toggle-group(group) => { root.toggle-group(group); }
@@ -3249,6 +3256,8 @@ export component AppWindow inherits Window {
                     edit-session(id) => { root.edit-session(id); }
                     duplicate-session(id) => { root.duplicate-session(id); }
                     move-session(id, group) => { root.move-session(id, group); }
+                    set-session-color(id, c) => { root.set-session-color(id, c); }
+                    set-group-color(g, c) => { root.set-group-color(g, c); }
                     reorder-session(id, dir) => { return root.reorder-session(id, dir); }
                     reorder-end => { root.reorder-session-end(); }
                     toggle-group(group) => { root.toggle-group(group); }

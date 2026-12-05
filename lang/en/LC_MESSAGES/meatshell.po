@@ -297,6 +297,12 @@ msgstr "Group name"
 msgid "Move to"
 msgstr "Move to"
 
+msgid "Color"
+msgstr "Color"
+
+msgid "No color"
+msgstr "No color"
+
 msgid "Status"
 msgstr "Status"
 

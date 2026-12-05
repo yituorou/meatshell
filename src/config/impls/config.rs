@@ -500,6 +500,28 @@ fn dedup_keep_last(items: &mut Vec<String>) {
     }
 }
 
+/// Canonical form of a Quick Connect label colour (#561): `#rgb` or
+/// `#rrggbb` (any case, surrounding blanks ignored) → lowercase `#rrggbb`.
+/// Anything else is rejected, so a hand-edited config can never feed the UI
+/// an unparsable colour.
+pub(crate) fn normalize_label_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        6 => Some(format!("#{}", hex.to_ascii_lowercase())),
+        3 => Some(
+            hex.chars()
+                .flat_map(|c| [c, c])
+                .collect::<String>()
+                .to_ascii_lowercase(),
+        )
+        .map(|hex| format!("#{hex}")),
+        _ => None,
+    }
+}
+
 /// Display-only session groups that must never be persisted as user folders.
 /// `default` maps to an empty group; `system` is owned by built-in local shells.
 pub(crate) fn is_reserved_session_group(name: &str) -> bool {
@@ -2288,6 +2310,7 @@ impl ConfigStore {
         if let Some(groups) = &mut self.cache.collapsed_session_groups {
             groups.retain(|group| group != name);
         }
+        self.cache.session_group_colors.remove(name);
         for s in &mut self.cache.sessions {
             if s.group == name {
                 s.group.clear();
@@ -2325,8 +2348,54 @@ impl ConfigStore {
             groups.sort();
             groups.dedup();
         }
+        // The folder keeps its colour under the new name (#561).
+        if let Some(color) = self.cache.session_group_colors.remove(old) {
+            self.cache.session_group_colors.insert(n.clone(), color);
+        }
         self.cache.groups.sort();
         self.cache.groups.dedup();
+    }
+
+    // ── Quick Connect label colours (#561) ────────────────────────────────
+
+    /// Folder colour by display group name ("default" = ungrouped).
+    pub fn session_group_colors(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.cache.session_group_colors
+    }
+
+    /// Set or clear (blank / invalid → clear) a folder's label colour.
+    pub fn set_session_group_color(&mut self, group: &str, color: &str) {
+        let group = group.trim();
+        if group.is_empty() {
+            return;
+        }
+        // Ungrouped sessions display under "default", whatever its casing.
+        let key = if group.eq_ignore_ascii_case("default") {
+            "default".to_string()
+        } else {
+            group.to_string()
+        };
+        match normalize_label_color(color) {
+            Some(color) => {
+                self.cache.session_group_colors.insert(key, color);
+            }
+            None => {
+                self.cache.session_group_colors.remove(&key);
+            }
+        }
+    }
+
+    /// Set or clear (blank / invalid → clear) a saved session's label colour.
+    /// Returns false when no saved session has that id.
+    pub fn set_session_color(&mut self, id: &str, color: &str) -> bool {
+        let color = normalize_label_color(color).unwrap_or_default();
+        match self.cache.sessions.iter_mut().find(|session| session.id == id) {
+            Some(session) => {
+                session.color = color;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn save(&self) -> Result<()> {
@@ -2568,6 +2637,64 @@ mod tests {
         let _ = std::fs::remove_file(&store.path);
     }
 
+
+    #[test]
+    fn issue_561_label_colors_normalize_and_reject_junk() {
+        assert_eq!(normalize_label_color("#E5484D").as_deref(), Some("#e5484d"));
+        assert_eq!(normalize_label_color("  #abc ").as_deref(), Some("#aabbcc"));
+        assert_eq!(normalize_label_color(""), None);
+        assert_eq!(normalize_label_color("e5484d"), None);
+        assert_eq!(normalize_label_color("#e5484"), None);
+        assert_eq!(normalize_label_color("#gggggg"), None);
+        assert_eq!(normalize_label_color("red"), None);
+    }
+
+    #[test]
+    fn issue_561_session_and_group_colors_persist_and_follow_renames() {
+        let mut store = temp_store();
+        store.cache = serde_json::from_str("{}").unwrap();
+        let mut session = sample_session("web");
+        session.group = "prod".into();
+        let id = session.id.clone();
+        store.cache.sessions.push(session);
+        store.cache.groups.push("prod".into());
+
+        assert!(store.set_session_color(&id, "#3E63DD"));
+        assert!(!store.set_session_color("missing", "#3e63dd"));
+        store.set_session_group_color("prod", "#30a46c");
+        store.set_session_group_color("Default", "#e5484d");
+        store.set_session_group_color("bogus", "not-a-colour");
+        assert_eq!(store.cache.sessions[0].color, "#3e63dd");
+        assert_eq!(store.session_group_colors().get("prod").map(String::as_str), Some("#30a46c"));
+        assert_eq!(store.session_group_colors().get("default").map(String::as_str), Some("#e5484d"));
+        assert!(!store.session_group_colors().contains_key("bogus"));
+
+        store.save().unwrap();
+        let disk: ConfigFile =
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert_eq!(disk.sessions[0].color, "#3e63dd");
+        assert_eq!(disk.session_group_colors.len(), 2);
+
+        // A rename carries the colour; deleting the folder drops it.
+        store.rename_group("prod", "production".into());
+        assert!(!store.session_group_colors().contains_key("prod"));
+        assert_eq!(
+            store.session_group_colors().get("production").map(String::as_str),
+            Some("#30a46c")
+        );
+        store.remove_group("production");
+        assert!(!store.session_group_colors().contains_key("production"));
+
+        // Clearing: blank removes the colour, and an uncoloured session writes
+        // no `color` key at all, so old configs stay byte-for-byte stable.
+        assert!(store.set_session_color(&id, ""));
+        store.set_session_group_color("default", "");
+        assert!(store.session_group_colors().is_empty());
+        let json = serde_json::to_string(&store.cache).unwrap();
+        assert!(!json.contains("\"color\""));
+        assert!(!json.contains("session_group_colors"));
+        let _ = std::fs::remove_file(&store.path);
+    }
 
     #[test]
     fn prompt_hint_defaults_enabled_and_persists_opt_out() {

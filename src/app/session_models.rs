@@ -248,6 +248,8 @@ fn build_session_rows(
         group_header: group.into(),
         collapsed: group_is_collapsed(group),
         builtin: false,
+        // Colours and counts: filled by `decorate_session_rows`.
+        ..Default::default()
     };
 
     // Built-in rows keep their generated group ("system" shells, then the
@@ -277,6 +279,8 @@ fn build_session_rows(
             },
             collapsed: group_is_collapsed(&s.group),
             builtin: true,
+            // Colours and counts: filled by `decorate_session_rows`.
+            ..Default::default()
         });
     }
     for group in &display_groups {
@@ -322,10 +326,70 @@ fn build_session_rows(
                     },
                     collapsed: group_is_collapsed(group),
                     builtin: false,
+                    // Colours and counts: filled by `decorate_session_rows`.
+                    ..Default::default()
                 });
             }
         }
     }
+    rows
+}
+
+/// Parse a stored label colour (#561); `None` for blank or malformed values.
+fn label_color(raw: &str) -> Option<slint::Color> {
+    let hex = crate::config::normalize_label_color(raw)?;
+    let value = u32::from_str_radix(&hex[1..], 16).ok()?;
+    Some(slint::Color::from_rgb_u8(
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    ))
+}
+
+/// Fill the presentation-only fields of the Quick Connect rows (#561): each
+/// group's header gets its session count and folder colour, every row learns
+/// its group's colour (for the indent guide), and saved sessions carry their
+/// own label colour. Built-in rows are generated, so they can only inherit a
+/// folder colour.
+fn decorate_session_rows(
+    rows: &mut [SessionInfo],
+    sessions: &[Session],
+    group_colors: &std::collections::BTreeMap<String, String>,
+) {
+    let mut counts: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+    for row in rows.iter().filter(|row| !row.id.is_empty()) {
+        *counts.entry(row.group.to_string()).or_default() += 1;
+    }
+    for row in rows.iter_mut() {
+        row.group_count = counts.get(row.group.as_str()).copied().unwrap_or(0);
+        if let Some(color) = group_colors.get(row.group.as_str()).and_then(|c| label_color(c)) {
+            row.group_color = color;
+            row.group_has_color = true;
+        }
+        if row.builtin || row.id.is_empty() {
+            continue;
+        }
+        if let Some(color) = sessions
+            .iter()
+            .find(|session| session.id == row.id.as_str())
+            .and_then(|session| label_color(&session.color))
+        {
+            row.color = color;
+            row.has_color = true;
+        }
+    }
+}
+
+fn styled_session_rows(store: &ConfigStore, query: &str) -> Vec<SessionInfo> {
+    let builtin_sessions = quick_connect_builtin_sessions(store);
+    let mut rows = build_session_rows(
+        store.sessions(),
+        store.groups(),
+        store.collapsed_session_groups(),
+        &builtin_sessions,
+        query,
+    );
+    decorate_session_rows(&mut rows, store.sessions(), store.session_group_colors());
     rows
 }
 
@@ -334,14 +398,7 @@ pub(super) fn sync_sessions_to_model_with_filter(
     model: &VecModel<SessionInfo>,
     query: &str,
 ) {
-    let builtin_sessions = quick_connect_builtin_sessions(store);
-    model.set_vec(build_session_rows(
-        store.sessions(),
-        store.groups(),
-        store.collapsed_session_groups(),
-        &builtin_sessions,
-        query,
-    ));
+    model.set_vec(styled_session_rows(store, query));
 }
 
 /// Same rows as `sync_sessions_to_model_with_filter`, but when the row count
@@ -356,14 +413,7 @@ pub(super) fn refresh_session_rows_in_place(
     query: &str,
 ) -> bool {
     use slint::Model as _;
-    let builtin_sessions = quick_connect_builtin_sessions(store);
-    let rows = build_session_rows(
-        store.sessions(),
-        store.groups(),
-        store.collapsed_session_groups(),
-        &builtin_sessions,
-        query,
-    );
+    let rows = styled_session_rows(store, query);
     if rows.len() == model.row_count() {
         for (i, row) in rows.into_iter().enumerate() {
             model.set_row_data(i, row);
@@ -673,6 +723,8 @@ pub(super) fn session_from_draft(
         proxy: draft.proxy.to_string(),
         last_used: None,
         group: draft.group.to_string(),
+        // Not edited in the dialog: the colour is set from the row menu (#561).
+        color: existing.map(|s| s.color.clone()).unwrap_or_default(),
         kind,
         local_distribution: String::new(),
         local_working_dir: String::new(),
@@ -835,6 +887,33 @@ mod search_tests {
         value.host = host.into();
         value.group = group.into();
         value
+    }
+
+    #[test]
+    fn issue_561_rows_carry_group_counts_and_label_colors() {
+        let mut web = session("1", "web", "10.0.0.1", "prod");
+        web.color = "#3e63dd".into();
+        let db = session("2", "db", "10.0.0.2", "prod");
+        let saved = vec![web, db];
+        let groups = vec!["empty".to_string(), "prod".to_string()];
+        let mut rows = build_session_rows(&saved, &groups, Some(&[]), &[], "");
+        let mut colors = std::collections::BTreeMap::new();
+        colors.insert("prod".to_string(), "#30a46c".to_string());
+        colors.insert("empty".to_string(), "junk".to_string());
+        decorate_session_rows(&mut rows, &saved, &colors);
+
+        let empty = rows.iter().find(|r| r.group.as_str() == "empty").unwrap();
+        assert_eq!(empty.group_count, 0);
+        assert!(!empty.group_has_color, "invalid stored colours are ignored");
+
+        let web = rows.iter().find(|r| r.id.as_str() == "1").unwrap();
+        let db = rows.iter().find(|r| r.id.as_str() == "2").unwrap();
+        assert_eq!(web.group_count, 2);
+        assert!(web.group_has_color && db.group_has_color);
+        assert_eq!(web.group_color, slint::Color::from_rgb_u8(0x30, 0xa4, 0x6c));
+        assert!(web.has_color);
+        assert_eq!(web.color, slint::Color::from_rgb_u8(0x3e, 0x63, 0xdd));
+        assert!(!db.has_color, "an uncoloured session only inherits for display");
     }
 
     #[test]

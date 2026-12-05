@@ -648,6 +648,56 @@ pub(super) fn wire_session_callbacks(
         });
     }
 
+    // Quick Connect label colours (#561): a session's own colour, and a
+    // folder's. Both arrive as "#rrggbb" from the palette, or "" to clear;
+    // the store normalises and rejects anything else.
+    {
+        let weak = window.as_weak();
+        let store = store.clone();
+        let sessions_model = sessions_model.clone();
+        let registry = registry.clone();
+        window.on_set_session_color(move |id: SharedString, color: SharedString| {
+            let changed = {
+                let mut s = store.borrow_mut();
+                let changed = s.set_session_color(id.as_str(), color.as_str());
+                if changed {
+                    if let Err(err) = s.save() {
+                        tracing::warn!("failed to save config: {err:#}");
+                    }
+                }
+                changed
+            };
+            if !changed {
+                return;
+            }
+            sync_sessions_for_window(&weak, &store.borrow(), &sessions_model);
+            registry.broadcast_config_changed();
+            if let Some(w) = weak.upgrade() {
+                let _ = w.get_sessions();
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = store.clone();
+        let sessions_model = sessions_model.clone();
+        let registry = registry.clone();
+        window.on_set_group_color(move |group: SharedString, color: SharedString| {
+            {
+                let mut s = store.borrow_mut();
+                s.set_session_group_color(group.as_str(), color.as_str());
+                if let Err(err) = s.save() {
+                    tracing::warn!("failed to save config: {err:#}");
+                }
+            }
+            sync_sessions_for_window(&weak, &store.borrow(), &sessions_model);
+            registry.broadcast_config_changed();
+            if let Some(w) = weak.upgrade() {
+                let _ = w.get_sessions();
+            }
+        });
+    }
+
     // Drag-to-reorder a host card among its same-group siblings. The stored
     // Vec order is the display order (no alphabetical sort), so a swap plus
     // re-sync is all it takes. Reordering while the list is filtered would map

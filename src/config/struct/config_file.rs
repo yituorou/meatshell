@@ -190,6 +190,11 @@ pub struct ConfigFile {
     /// `Some([])` means the user explicitly expanded every folder.
     #[serde(default)]
     pub collapsed_session_groups: Option<Vec<String>>,
+    /// Quick Connect folder label colours (#561): display group name
+    /// ("default" for ungrouped, "system"/"agents" for the built-in folders)
+    /// → lowercase `#rrggbb`. Folders without an entry use the theme colours.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_group_colors: std::collections::BTreeMap<String, String>,
     /// Stored inverted ("don't follow") so both serde and the Default derive
     /// yield `false` = the feature defaults to ON: the SFTP panel follows the
     /// terminal's cd (OSC 7) unless the user opts out in Interface settings.

@@ -236,6 +236,11 @@ pub struct Session {
     /// Empty = ungrouped. Sessions are grouped by this in Quick Connect.
     #[serde(default)]
     pub group: String,
+    /// Label colour shown on this session's Quick Connect row (#561), as a
+    /// lowercase `#rrggbb`. Empty = no colour of its own (the row then follows
+    /// its group's colour, if any).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
 
     // --- Transport ----------------------------------------------------------
     /// SSH (default), Serial, or Telnet. Absent in old config files → Ssh.
@@ -570,6 +575,7 @@ impl Session {
             x11_xauthority: String::new(),
             last_used: None,
             group: String::new(),
+            color: String::new(),
             kind: SessionKind::Ssh,
             local_distribution: String::new(),
             local_working_dir: String::new(),
