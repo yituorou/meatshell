@@ -50,7 +50,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         CliCommand::Exec => {
             let id = args.get(3).ok_or_else(|| {
-                anyhow!("usage: meatshell cli exec <session-id> [--timeout <seconds>] [--json] -- <command>")
+                anyhow!("usage: meatshell cli exec <session-id> [--timeout <seconds>] [--cwd <dir>] [--env NAME=value]... [--stdin <text>] [--sudo] [--run-as <user>] [--json] -- <command>")
             })?;
             let delimiter = args
                 .iter()
@@ -60,17 +60,49 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             if remote_command.trim().is_empty() {
                 return Err(anyhow!("remote command must not be empty"));
             }
-            let timeout = option_value(args, "--timeout")?
+            // Options end at `--`: everything after it belongs to the remote
+            // command, even when it looks like one of ours.
+            let options = &args[..delimiter];
+            let timeout = option_value(options, "--timeout")?
                 .map(|value| value.parse::<u64>())
                 .transpose()
                 .context("--timeout must be a positive integer")?
                 .unwrap_or(30);
+            let mut arguments = json!({
+                "session_id": id,
+                "command": remote_command,
+                "timeout_seconds": timeout
+            });
+            if let Some(cwd) = option_value(options, "--cwd")? {
+                arguments["cwd"] = json!(cwd);
+            }
+            let env = env_options(options)?;
+            if !env.is_empty() {
+                arguments["env"] = Value::Object(env);
+            }
+            if let Some(stdin) = option_value(options, "--stdin")? {
+                arguments["stdin"] = json!(stdin);
+            }
+            if options.iter().any(|arg| arg == "--sudo") {
+                arguments["sudo"] = json!(true);
+            }
+            if let Some(user) = option_value(options, "--run-as")? {
+                arguments["run_as"] = json!(user);
+            }
+            runtime.block_on(call_cli("run_command", &arguments))?
+        }
+        CliCommand::Audit => {
+            let limit = option_value(args, "--limit")?
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .context("--limit must be a positive integer")?;
             runtime.block_on(call_cli(
-                "run_command",
+                "list_audit_log",
                 &json!({
-                    "session_id": id,
-                    "command": remote_command,
-                    "timeout_seconds": timeout
+                    "host": option_value(args, "--host")?,
+                    "target_session_id": option_value(args, "--session")?,
+                    "tool": option_value(args, "--tool")?,
+                    "limit": limit,
                 }),
             ))?
         }
@@ -151,6 +183,24 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Every `--env NAME=value`, in order; a later NAME wins.
+fn env_options(args: &[String]) -> Result<serde_json::Map<String, Value>> {
+    let mut env = serde_json::Map::new();
+    for (index, arg) in args.iter().enumerate() {
+        if arg != "--env" {
+            continue;
+        }
+        let pair = args
+            .get(index + 1)
+            .ok_or_else(|| anyhow!("missing value for --env"))?;
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| anyhow!("--env expects NAME=value, got {pair}"))?;
+        env.insert(name.to_string(), json!(value));
+    }
+    Ok(env)
+}
+
 fn option_value<'a>(args: &'a [String], option: &str) -> Result<Option<&'a str>> {
     let Some(index) = args.iter().position(|arg| arg == option) else {
         return Ok(None);
@@ -223,6 +273,43 @@ fn print_human(command: CliCommand, value: &Value) {
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
         ),
+        CliCommand::Audit => {
+            if let Some(entries) = value.get("entries").and_then(Value::as_array) {
+                for entry in entries {
+                    let result = &entry["result"];
+                    let status = if result["ok"].as_bool() == Some(true) {
+                        match result["exit_code"].as_u64() {
+                            Some(code) => format!("exit {code}"),
+                            None => "ok".to_string(),
+                        }
+                    } else {
+                        "error".to_string()
+                    };
+                    let detail = entry["request"]["command"]
+                        .as_str()
+                        .or_else(|| entry["request"]["path"].as_str())
+                        .or_else(|| entry["request"]["remote_path"].as_str())
+                        .or_else(|| entry["request"]["local_path"].as_str())
+                        .unwrap_or("");
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        text(entry, "ts"),
+                        entry["target"]["host"].as_str().unwrap_or("-"),
+                        text(entry, "frontend"),
+                        text(entry, "tool"),
+                        status,
+                        detail
+                    );
+                }
+            }
+            if value["chain"]["valid"].as_bool() == Some(false) {
+                eprintln!(
+                    "warning: audit log hash chain is broken at line {} ({})",
+                    value["chain"]["first_problem"]["line"],
+                    value["chain"]["first_problem"]["reason"].as_str().unwrap_or("")
+                );
+            }
+        }
         CliCommand::Help => {
             unreachable!("help is handled in run")
         }
@@ -248,5 +335,18 @@ mod tests {
         ];
         assert_eq!(option_value(&args, "--group").unwrap(), Some("prod"));
         assert_eq!(option_value(&args, "--json").unwrap(), None);
+    }
+
+    #[test]
+    fn parses_repeated_env_options() {
+        let args: Vec<String> = ["--env", "A=1", "--env", "B=x=y", "--sudo"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let env = env_options(&args).unwrap();
+        assert_eq!(env["A"], "1");
+        assert_eq!(env["B"], "x=y");
+        let bad: Vec<String> = ["--env", "NOVALUE"].iter().map(|s| s.to_string()).collect();
+        assert!(env_options(&bad).is_err());
     }
 }

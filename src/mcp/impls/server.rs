@@ -277,6 +277,6 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 9);
     }
 }

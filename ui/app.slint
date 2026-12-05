@@ -992,9 +992,11 @@ export component AppWindow inherits Window {
     in-out property <bool> mcp-use-saved-credentials: true;
     in-out property <bool> mcp-allow-commands: true;
     in-out property <bool> mcp-allow-file-transfers: true;
+    in-out property <bool> mcp-allow-sudo: false;     // #614
+    in-out property <bool> mcp-audit-enabled: true;   // #614
     // MCP client config snippet shown in Settings › MCP (set by Rust).
     in property <string> mcp-config-json;
-    callback set-mcp-permissions(bool, bool, bool, bool);
+    callback set-mcp-permissions(bool, bool, bool, bool, bool, bool);
     callback add-wsl-profile(string, string, string);
     callback remove-wsl-profile(string);
     callback pick-wsl-directory();
@@ -5959,6 +5961,8 @@ export component AppWindow inherits Window {
                     mcp-use-saved-credentials <=> root.mcp-use-saved-credentials;
                     mcp-allow-commands <=> root.mcp-allow-commands;
                     mcp-allow-file-transfers <=> root.mcp-allow-file-transfers;
+                    mcp-allow-sudo <=> root.mcp-allow-sudo;
+                    mcp-audit-enabled <=> root.mcp-audit-enabled;
                     mcp-config-json: root.mcp-config-json;
                     copy-text(t) => { root.copy-text(t); }
                     wallpaper-overlay <=> root.wallpaper-overlay;
@@ -6069,8 +6073,8 @@ export component AppWindow inherits Window {
                         root.set-quick-commands-as-sidebar(v);
                     }
                     set-update-check-enabled(v) => { root.set-update-check-enabled(v); }
-                    set-mcp-permissions(enabled, credentials, commands, files) => {
-                        root.set-mcp-permissions(enabled, credentials, commands, files);
+                    set-mcp-permissions(enabled, credentials, commands, files, sudo, audit) => {
+                        root.set-mcp-permissions(enabled, credentials, commands, files, sudo, audit);
                     }
                     add-wsl-profile(name, distribution, directory) => { root.add-wsl-profile(name, distribution, directory); }
                     remove-wsl-profile(id) => { root.remove-wsl-profile(id); }

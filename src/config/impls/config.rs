@@ -1883,6 +1883,23 @@ impl ConfigStore {
     pub fn set_mcp_allow_file_transfers(&mut self, enabled: bool) {
         self.cache.mcp_allow_file_transfers = enabled;
     }
+    pub fn mcp_allow_sudo(&self) -> bool {
+        self.cache.mcp_allow_sudo
+    }
+    pub fn set_mcp_allow_sudo(&mut self, enabled: bool) {
+        self.cache.mcp_allow_sudo = enabled;
+    }
+    pub fn mcp_audit_enabled(&self) -> bool {
+        !self.cache.mcp_audit_disabled
+    }
+    pub fn set_mcp_audit_enabled(&mut self, enabled: bool) {
+        self.cache.mcp_audit_disabled = !enabled;
+    }
+    /// Where automation operations are audited (#614): beside sessions.json,
+    /// so `--data-dir` / MEATSHELL_DATA_DIR profiles keep separate logs.
+    pub fn audit_log_path(&self) -> PathBuf {
+        self.path.with_file_name("mcp-audit.jsonl")
+    }
     pub fn wallpaper_overlay(&self) -> f32 {
         let a = self.cache.wallpaper_overlay;
         // Floor lowered 0.40 -> 0.30 so more see-through panels are reachable.

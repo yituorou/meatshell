@@ -447,6 +447,15 @@ pub struct ConfigFile {
     /// Allow MCP clients to upload local files and download remote files.
     #[serde(default = "default_mcp_preview_enabled")]
     pub mcp_allow_file_transfers: bool,
+    /// Allow MCP run_command to elevate with sudo or run as another user
+    /// (#614). Off unless the user opts in: elevation turns an agent's
+    /// mistake into a system-wide one.
+    #[serde(default)]
+    pub mcp_allow_sudo: bool,
+    /// Stored inverted so a missing key — every config written before #614 —
+    /// keeps the MCP audit log on.
+    #[serde(default)]
+    pub mcp_audit_disabled: bool,
     /// One-time default-layout migration marker (#new-user-defaults). 0 = config
     /// predates the migration. `migrate_defaults` bumps it to `DEFAULTS_REV` after
     /// pushing the new look (default wallpaper / welcome-as-sidebar / right-docked

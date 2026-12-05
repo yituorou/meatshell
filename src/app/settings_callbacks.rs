@@ -60,6 +60,8 @@ pub(super) fn apply_saved_appearance(ctx: &WinCtx) {
         window.set_mcp_use_saved_credentials(s.mcp_use_saved_credentials());
         window.set_mcp_allow_commands(s.mcp_allow_commands());
         window.set_mcp_allow_file_transfers(s.mcp_allow_file_transfers());
+        window.set_mcp_allow_sudo(s.mcp_allow_sudo());
+        window.set_mcp_audit_enabled(s.mcp_audit_enabled());
         // Settings › MCP: client config with this executable's real path.
         let (command, args) = crate::mcp::client_launch();
         window.set_mcp_config_json(crate::mcp::client_config_json(&command, &args).into());
@@ -67,12 +69,14 @@ pub(super) fn apply_saved_appearance(ctx: &WinCtx) {
 
     {
         let store = store.clone();
-        window.on_set_mcp_permissions(move |enabled, credentials, commands, files| {
+        window.on_set_mcp_permissions(move |enabled, credentials, commands, files, sudo, audit| {
             let mut settings = store.borrow_mut();
             settings.set_mcp_enabled(enabled);
             settings.set_mcp_use_saved_credentials(credentials);
             settings.set_mcp_allow_commands(commands);
             settings.set_mcp_allow_file_transfers(files);
+            settings.set_mcp_allow_sudo(sudo);
+            settings.set_mcp_audit_enabled(audit);
             let _ = settings.save();
         });
     }

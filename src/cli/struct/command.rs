@@ -8,6 +8,7 @@ pub(crate) enum CliCommand {
     Read,
     Upload,
     Download,
+    Audit,
     Help,
 }
 
@@ -22,6 +23,7 @@ impl CliCommand {
             "read" => Some(Self::Read),
             "upload" => Some(Self::Upload),
             "download" => Some(Self::Download),
+            "audit" => Some(Self::Audit),
             "help" | "--help" | "-h" => Some(Self::Help),
             _ => None,
         }

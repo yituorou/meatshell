@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use crate::config::{ConfigStore, Session};
 
+use super::audit;
+use super::command_context::{self, CommandContext, Elevation};
 use super::structs::Frontend;
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
@@ -25,7 +27,109 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const SESSION_ID_KEYS: &[&str] = &["session_id", "saved_session_id", "sessionId"];
 
 pub(crate) async fn call(name: &str, arguments: &Value, frontend: Frontend) -> Result<Value> {
-    crate::ssh::with_automation_cancellation(call_inner(name, arguments, frontend)).await
+    let started = std::time::Instant::now();
+    let result =
+        crate::ssh::with_automation_cancellation(call_inner(name, arguments, frontend)).await;
+    audit_call(name, arguments, frontend, &result, started.elapsed());
+    result
+}
+
+/// Tools that only read MeatShell's own metadata are not audited; everything
+/// that reaches a host or changes the profile is (#614).
+fn audited(name: &str) -> bool {
+    !matches!(name, "list_sessions" | "get_session" | "list_audit_log")
+}
+
+/// Append the call to the audit log. Failing to write the log never turns a
+/// finished operation into an error: the operation already happened.
+fn audit_call(
+    name: &str,
+    arguments: &Value,
+    frontend: Frontend,
+    result: &Result<Value>,
+    elapsed: Duration,
+) {
+    if !audited(name) {
+        return;
+    }
+    let Ok(store) = ConfigStore::load() else {
+        return;
+    };
+    if !store.mcp_audit_enabled() {
+        return;
+    }
+    let session = session_id_arg(arguments)
+        .ok()
+        .and_then(|id| store.get(id));
+    let secrets: Vec<&str> = session
+        .map(|session| session.password.as_str())
+        .filter(|password| !password.is_empty())
+        .into_iter()
+        .collect();
+    let error_text = result.as_ref().err().map(|err| {
+        audit::redact(&format!("{err:#}"), &secrets)
+    });
+    let record = audit::Record {
+        tool: name,
+        frontend: if frontend.is_mcp() { "mcp" } else { "cli" },
+        target: session.map(|session| audit::Target {
+            session_id: &session.id,
+            name: &session.name,
+            host: &session.host,
+            port: session.port,
+            user: &session.user,
+        }),
+        request: audit_request(name, arguments, &secrets),
+        outcome: match (result, &error_text) {
+            (Ok(value), _) => Ok(value),
+            (Err(_), Some(text)) => Err(text.as_str()),
+            (Err(_), None) => Err(""),
+        },
+        duration_ms: elapsed.as_millis(),
+    };
+    if let Err(err) = audit::append(&store.audit_log_path(), record) {
+        tracing::warn!("failed to write MCP audit log: {err:#}");
+    }
+}
+
+/// The request as it is logged: commands redacted, environment variable
+/// names but never their values, the size of stdin but never its content.
+fn audit_request(name: &str, arguments: &Value, secrets: &[&str]) -> Value {
+    let text = |key: &str| arguments.get(key).and_then(Value::as_str);
+    let mut request = serde_json::Map::new();
+    if name == "run_command" {
+        if let Some(command) = text("command") {
+            request.insert("command".into(), json!(audit::redact(command, secrets)));
+        }
+        if let Some(cwd) = text("cwd") {
+            request.insert("cwd".into(), json!(cwd));
+        }
+        if let Some(env) = arguments.get("env").and_then(Value::as_object) {
+            let names: Vec<&String> = env.keys().collect();
+            request.insert("env".into(), json!(names));
+        }
+        if let Some(stdin) = text("stdin") {
+            request.insert("stdin_bytes".into(), json!(stdin.len()));
+        }
+        if arguments.get("sudo").and_then(Value::as_bool) == Some(true)
+            || text("run_as").is_some()
+        {
+            request.insert("sudo".into(), json!(true));
+            request.insert("run_as".into(), json!(text("run_as").unwrap_or("root")));
+        }
+    }
+    for key in ["path", "local_path", "remote_path", "remote_directory", "local_directory"] {
+        if let Some(value) = text(key) {
+            request.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(dry_run) = arguments.get("dry_run").and_then(Value::as_bool) {
+        request.insert("dry_run".into(), json!(dry_run));
+    }
+    if let Some(timeout) = arguments.get("timeout_seconds").and_then(Value::as_u64) {
+        request.insert("timeout_seconds".into(), json!(timeout));
+    }
+    Value::Object(request)
 }
 
 async fn call_inner(name: &str, arguments: &Value, frontend: Frontend) -> Result<Value> {
@@ -38,6 +142,7 @@ async fn call_inner(name: &str, arguments: &Value, frontend: Frontend) -> Result
         "read_remote_text_file" => read_remote_text_file(arguments, frontend).await,
         "upload_file" => upload_file(arguments, frontend).await,
         "download_file" => download_file(arguments, frontend).await,
+        "list_audit_log" => list_audit_log(arguments, frontend),
         _ => Err(anyhow!("unknown tool: {name}")),
     }
 }
@@ -55,6 +160,7 @@ pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<()> {
         "read_remote_text_file" => read_remote_text_file_args(arguments).map(drop),
         "upload_file" => upload_args(arguments).map(drop),
         "download_file" => download_args(arguments).map(drop),
+        "list_audit_log" => audit_filter_args(arguments).map(drop),
         _ => Err(anyhow!("unknown tool: {name}")),
     }
 }
@@ -96,6 +202,13 @@ struct RunCommandArgs<'a> {
     command: &'a str,
     timeout: Duration,
     max_output_bytes: usize,
+    /// Working directory, variables and elevation (#614). Whether the saved
+    /// password is piped to sudo is decided later, from the session.
+    cwd: Option<&'a str>,
+    env: Vec<(&'a str, &'a str)>,
+    stdin: Option<&'a str>,
+    /// Some(user) when sudo was asked for; "root" unless run_as names one.
+    run_as: Option<&'a str>,
 }
 
 fn run_command_args(arguments: &Value) -> Result<RunCommandArgs<'_>> {
@@ -106,11 +219,85 @@ fn run_command_args(arguments: &Value) -> Result<RunCommandArgs<'_>> {
         .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES as u64)
         .clamp(MIN_OUTPUT_BYTES as u64, MAX_OUTPUT_BYTES as u64)
         as usize;
+
+    let cwd = optional_string(arguments, "cwd")?;
+    if let Some(cwd) = cwd {
+        if cwd.trim().is_empty() {
+            return Err(anyhow!("cwd must not be empty"));
+        }
+        command_context::check_no_nul("cwd", cwd)?;
+    }
+    let mut env = Vec::new();
+    match arguments.get("env") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(vars)) => {
+            if vars.len() > command_context::MAX_ENV_VARS {
+                return Err(anyhow!(
+                    "env accepts at most {} variables",
+                    command_context::MAX_ENV_VARS
+                ));
+            }
+            for (name, value) in vars {
+                if !command_context::valid_env_name(name) {
+                    return Err(anyhow!("invalid environment variable name: {name}"));
+                }
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| anyhow!("env value for {name} must be a string"))?;
+                command_context::check_no_nul(name, value)?;
+                env.push((name.as_str(), value));
+            }
+        }
+        Some(_) => return Err(anyhow!("env must be an object of string values")),
+    }
+    let stdin = optional_string(arguments, "stdin")?;
+    if stdin.is_some_and(|stdin| stdin.len() > command_context::MAX_STDIN_BYTES) {
+        return Err(anyhow!(
+            "stdin is limited to {} bytes",
+            command_context::MAX_STDIN_BYTES
+        ));
+    }
+    let sudo = optional_bool(arguments, "sudo")?.unwrap_or(false);
+    let run_as = optional_string(arguments, "run_as")?;
+    if let Some(user) = run_as {
+        if !command_context::valid_user_name(user) {
+            return Err(anyhow!("invalid run_as user name: {user}"));
+        }
+    }
+    // Naming another account implies elevation; plain sudo means root.
+    let run_as = match (sudo, run_as) {
+        (_, Some(user)) => Some(user),
+        (true, None) => Some("root"),
+        (false, None) => None,
+    };
     Ok(RunCommandArgs {
         session_id,
         command,
         timeout,
         max_output_bytes,
+        cwd,
+        env,
+        stdin,
+        run_as,
+    })
+}
+
+#[derive(Debug, PartialEq)]
+struct AuditFilterArgs<'a> {
+    filter: audit::Filter<'a>,
+}
+
+fn audit_filter_args(arguments: &Value) -> Result<AuditFilterArgs<'_>> {
+    let limit = optional_u64(arguments, "limit")?
+        .unwrap_or(audit::DEFAULT_QUERY_LIMIT as u64)
+        .clamp(1, audit::MAX_QUERY_LIMIT as u64) as usize;
+    Ok(AuditFilterArgs {
+        filter: audit::Filter {
+            host: optional_string(arguments, "host")?.filter(|host| !host.trim().is_empty()),
+            session_id: optional_string(arguments, "target_session_id")?,
+            tool: optional_string(arguments, "tool")?,
+            limit,
+        },
     })
 }
 
@@ -420,15 +607,78 @@ async fn run_command(arguments: &Value, frontend: Frontend) -> Result<Value> {
     }
     let jump = visible_jump_chain(&store, &session, frontend)?;
 
-    let result = crate::ssh::execute_command(
+    // Elevation is a separate, default-off grant (#614). The CLI is an
+    // explicit local action, like every other CLI command.
+    if args.run_as.is_some() && frontend.is_mcp() && !store.mcp_allow_sudo() {
+        return Err(anyhow!(
+            "sudo / run_as is disabled in Settings > Interface > MCP"
+        ));
+    }
+    let password = session.password.as_str().to_string();
+    if args.run_as.is_some() && password.contains(['\n', '\r']) {
+        return Err(anyhow!(
+            "the saved password cannot be passed to sudo (it contains a line break)"
+        ));
+    }
+    let with_password = args.run_as.is_some() && !password.is_empty();
+    let context = CommandContext {
+        cwd: args.cwd,
+        env: args.env.clone(),
+        elevation: args.run_as.map(|user| Elevation {
+            user,
+            with_password,
+        }),
+    };
+    let remote = command_context::remote_command(args.command, &context);
+    // The password goes first on stdin, ahead of the caller's input; the
+    // wrapper consumes exactly that one line.
+    let mut stdin = Vec::new();
+    if with_password {
+        stdin.extend_from_slice(password.as_bytes());
+        stdin.push(b'\n');
+    }
+    if let Some(input) = args.stdin {
+        stdin.extend_from_slice(input.as_bytes());
+    }
+
+    let mut result = crate::ssh::execute_command(
         session,
         jump,
-        args.command,
+        &remote,
+        &stdin,
         args.timeout,
         args.max_output_bytes,
     )
     .await?;
+    if args.run_as.is_some() {
+        // Defence in depth: sudo never echoes it, but a misbehaving command
+        // could print what it read.
+        result.stdout = command_context::scrub(&result.stdout, &password);
+        result.stderr = command_context::scrub(&result.stderr, &password);
+    }
     serde_json::to_value(result).context("serialize command result")
+}
+
+/// Audit records, newest first (#614). MCP callers never see records of
+/// sessions they may not use; records of deleted sessions stay visible, since
+/// that history is what an audit is for.
+fn list_audit_log(arguments: &Value, frontend: Frontend) -> Result<Value> {
+    let args = audit_filter_args(arguments)?;
+    let store = load_store(frontend)?;
+    let path = store.audit_log_path();
+    let mut result = audit::query(&path, &args.filter, |entry| {
+        let Some(id) = entry["target"]["session_id"].as_str() else {
+            return true;
+        };
+        store
+            .get(id)
+            .is_none_or(|session| exposed_to(session, frontend))
+    })?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("enabled".into(), json!(store.mcp_audit_enabled()));
+        object.insert("log_path".into(), json!(path.to_string_lossy()));
+    }
+    Ok(result)
 }
 
 fn safe_session(session: &Session) -> Value {
@@ -700,6 +950,10 @@ mod tests {
                 command: "uname -a",
                 timeout: secs(DEFAULT_TIMEOUT_SECONDS),
                 max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+                cwd: None,
+                env: vec![],
+                stdin: None,
+                run_as: None,
             }
         );
         assert_eq!(
@@ -715,6 +969,10 @@ mod tests {
                 command: "ls",
                 timeout: secs(5),
                 max_output_bytes: 2048,
+                cwd: None,
+                env: vec![],
+                stdin: None,
+                run_as: None,
             }
         );
         // Out-of-range values clamp to the advertised bounds.
@@ -734,6 +992,75 @@ mod tests {
             "session_id": ID, "command": "ls", "timeout_seconds": "5"
         }))
         .is_err());
+    }
+
+    #[test]
+    fn run_command_parses_execution_context() {
+        let value = json!({
+            "session_id": ID,
+            "command": "make install",
+            "cwd": "/srv/app",
+            "env": { "PREFIX": "/opt", "JOBS": "4" },
+            "stdin": "y\n",
+            "sudo": true
+        });
+        let args = run_command_args(&value).unwrap();
+        assert_eq!(args.cwd, Some("/srv/app"));
+        assert!(args.env.contains(&("PREFIX", "/opt")) && args.env.contains(&("JOBS", "4")));
+        assert_eq!(args.stdin, Some("y\n"));
+        assert_eq!(args.run_as, Some("root"));
+        // run_as alone implies sudo.
+        let value = json!({ "session_id": ID, "command": "id", "run_as": "postgres" });
+        assert_eq!(run_command_args(&value).unwrap().run_as, Some("postgres"));
+        let value = json!({ "session_id": ID, "command": "id", "sudo": false });
+        assert_eq!(run_command_args(&value).unwrap().run_as, None);
+
+        for bad in [
+            json!({ "session_id": ID, "command": "x", "cwd": " " }),
+            json!({ "session_id": ID, "command": "x", "env": { "A-B": "1" } }),
+            json!({ "session_id": ID, "command": "x", "env": { "A": 1 } }),
+            json!({ "session_id": ID, "command": "x", "env": ["A=1"] }),
+            json!({ "session_id": ID, "command": "x", "run_as": "-u root" }),
+            json!({ "session_id": ID, "command": "x", "sudo": "yes" }),
+            json!({ "session_id": ID, "command": "x", "stdin": "y".repeat(70_000) }),
+        ] {
+            assert!(run_command_args(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn audit_requests_never_carry_secret_values() {
+        let request = audit_request(
+            "run_command",
+            &json!({
+                "session_id": ID,
+                "command": "mysql --password=hunter22 -e 'show tables'",
+                "env": { "DB_PASSWORD": "pw-value" },
+                "stdin": "very secret input",
+                "run_as": "postgres",
+            }),
+            &[],
+        );
+        let text = request.to_string();
+        assert!(!text.contains("hunter22") && !text.contains("pw-value"), "{text}");
+        assert!(!text.contains("very secret input"), "{text}");
+        assert_eq!(request["env"], json!(["DB_PASSWORD"]));
+        assert_eq!(request["stdin_bytes"], 17);
+        assert_eq!(request["run_as"], "postgres");
+        assert!(!audited("list_sessions") && !audited("list_audit_log"));
+        assert!(audited("run_command") && audited("upload_file"));
+    }
+
+    #[test]
+    fn audit_filter_parses_and_clamps() {
+        let value = json!({ "host": "10.0.0.1", "limit": 9999 });
+        let args = audit_filter_args(&value).unwrap();
+        assert_eq!(args.filter.host, Some("10.0.0.1"));
+        assert_eq!(args.filter.limit, audit::MAX_QUERY_LIMIT);
+        let value = json!({ "host": " " });
+        let args = audit_filter_args(&value).unwrap();
+        assert_eq!(args.filter.host, None);
+        assert_eq!(args.filter.limit, audit::DEFAULT_QUERY_LIMIT);
     }
 
     #[test]

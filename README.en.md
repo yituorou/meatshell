@@ -233,6 +233,17 @@ To keep a server manual-only, untick **Allow MCP access to this session** in its
 session editor: MCP can then neither list nor connect to it, nor route through it
 as a jump host. The CLI is unaffected.
 
+#### Operations: execution context, sudo and auditing
+
+`run_command` (and `meatshell cli exec`) accept these optional arguments:
+
+- `cwd`: run in this remote directory (exit status 125 if it cannot be entered).
+- `env`: environment variables for the command, e.g. `{"APP_ENV": "prod"}`. Values appear in the remote host's process list while the command starts, so do not pass secrets this way.
+- `stdin`: text written to the command's input (e.g. `"y\n"` to answer a confirmation). Input is then closed, so interactive prompts no longer hang until the timeout.
+- `sudo` / `run_as`: run as root or as the named account. Requires the extra **Allow sudo / run as another user** MCP setting (off by default). The session's saved password is piped to `sudo -S` on stdin and never appears in the command line or the result. Without a saved password the command runs with `sudo -n` and fails at once if a password would be needed. A rejected password ends with exit status 126.
+
+The **audit log** is on by default. Every MCP or CLI operation against a remote host (commands, file reads and transfers, imports) is appended to `mcp-audit.jsonl` beside `sessions.json`: time, frontend, target host, the request (passwords, tokens and similar redacted; environment variables by name only; stdin by size only) and the outcome. Command output is never logged. Each record carries the SHA-256 of the one before it, so editing or deleting a record in the middle is detected. Review it per host with the `list_audit_log` MCP tool or `meatshell cli audit --host <host>`.
+
 Then register a stdio MCP server named `meatshell` in your MCP-capable client:
 
 ```json

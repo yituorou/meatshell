@@ -1732,17 +1732,22 @@ pub struct CommandExecution {
 /// The caller must only pass a session after enforcing its own permission
 /// policy. Missing credentials and unknown/changed host keys fail closed because
 /// this headless path has no UI in which to ask the user.
+///
+/// `stdin` is written to the command and then closed (#614): a prompt such as
+/// a package manager's `Y/n` reads the answer the caller supplied, or end of
+/// input, instead of waiting until the timeout.
 pub async fn execute_command(
     session: Session,
     jump: Vec<Session>,
     command: &str,
+    stdin: &[u8],
     timeout: std::time::Duration,
     max_output_bytes: usize,
 ) -> Result<CommandExecution> {
     // A hop which accepts TCP but never completes SSH must not bypass the
     // caller's timeout. Bound the entire route, authentication and command.
     match tokio::time::timeout(timeout, execute_command_inner(
-        session, jump, command, timeout, max_output_bytes,
+        session, jump, command, stdin, timeout, max_output_bytes,
     )).await {
         Ok(result) => result,
         Err(_) => Ok(CommandExecution {
@@ -1756,6 +1761,7 @@ async fn execute_command_inner(
     session: Session,
     jump: Vec<Session>,
     command: &str,
+    stdin: &[u8],
     timeout: std::time::Duration,
     max_output_bytes: usize,
 ) -> Result<CommandExecution> {
@@ -1790,6 +1796,14 @@ async fn execute_command_inner(
         .exec(true, command.as_bytes())
         .await
         .context("execute remote command")?;
+    if !stdin.is_empty() {
+        channel
+            .data(stdin)
+            .await
+            .context("write command input")?;
+    }
+    // Always close input: nothing else will ever be typed into this channel.
+    channel.eof().await.context("close command input")?;
 
     let collect = async {
         let mut stdout = Vec::new();

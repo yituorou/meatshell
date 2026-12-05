@@ -872,6 +872,9 @@ export component InterfacePanel inherits Rectangle {
     in-out property <bool> mcp-use-saved-credentials: true;
     in-out property <bool> mcp-allow-commands: true;
     in-out property <bool> mcp-allow-file-transfers: true;
+    // #614: elevation stays off until the user opts in; auditing starts on.
+    in-out property <bool> mcp-allow-sudo: false;
+    in-out property <bool> mcp-audit-enabled: true;
     // Ready-to-paste MCP client entry with this executable's path (Rust).
     in property <string> mcp-config-json;
     callback copy-text(string);
@@ -1022,7 +1025,7 @@ export component InterfacePanel inherits Rectangle {
     callback set-welcome-as-sidebar(bool);
     callback set-quick-commands-as-sidebar(bool);
     callback set-update-check-enabled(bool);   // startup new-version check (#184)
-    callback set-mcp-permissions(bool, bool, bool, bool);
+    callback set-mcp-permissions(bool, bool, bool, bool, bool, bool);
     callback persist-wallpaper-overlay(float);   // save the overlay opacity
     callback set-wallpaper(string);    // none / builtin selection
     callback pick-wallpaper-file();    // open the OS file dialog (Rust)
@@ -3103,7 +3106,7 @@ export component InterfacePanel inherits Rectangle {
                         on: root.mcp-enabled;
                         toggled(v) => {
                             root.mcp-enabled = v;
-                            root.set-mcp-permissions(v, root.mcp-use-saved-credentials, root.mcp-allow-commands, root.mcp-allow-file-transfers);
+                            root.set-mcp-permissions(v, root.mcp-use-saved-credentials, root.mcp-allow-commands, root.mcp-allow-file-transfers, root.mcp-allow-sudo, root.mcp-audit-enabled);
                         }
                     }
                 }
@@ -3116,7 +3119,7 @@ export component InterfacePanel inherits Rectangle {
                         on: root.mcp-use-saved-credentials;
                         toggled(v) => {
                             root.mcp-use-saved-credentials = v;
-                            root.set-mcp-permissions(root.mcp-enabled, v, root.mcp-allow-commands, root.mcp-allow-file-transfers);
+                            root.set-mcp-permissions(root.mcp-enabled, v, root.mcp-allow-commands, root.mcp-allow-file-transfers, root.mcp-allow-sudo, root.mcp-audit-enabled);
                         }
                     }
                 }
@@ -3130,7 +3133,7 @@ export component InterfacePanel inherits Rectangle {
                         on: root.mcp-allow-commands;
                         toggled(v) => {
                             root.mcp-allow-commands = v;
-                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, v, root.mcp-allow-file-transfers);
+                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, v, root.mcp-allow-file-transfers, root.mcp-allow-sudo, root.mcp-audit-enabled);
                         }
                     }
                 }
@@ -3144,7 +3147,35 @@ export component InterfacePanel inherits Rectangle {
                         on: root.mcp-allow-file-transfers;
                         toggled(v) => {
                             root.mcp-allow-file-transfers = v;
-                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, root.mcp-allow-commands, v);
+                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, root.mcp-allow-commands, v, root.mcp-allow-sudo, root.mcp-audit-enabled);
+                        }
+                    }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Allow sudo / run as another user" : "允许 sudo / 以其他用户运行";
+                    desc: root.lang-en
+                        ? "Lets run_command elevate with sudo or run as another account. The saved password is piped to sudo and never shown. Off by default."
+                        : "允许 run_command 通过 sudo 提权或以其他账户运行。已保存的密码通过管道交给 sudo，不会显示。默认关闭。";
+                    show-divider: false;
+                    Switch {
+                        on: root.mcp-allow-sudo;
+                        toggled(v) => {
+                            root.mcp-allow-sudo = v;
+                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, root.mcp-allow-commands, root.mcp-allow-file-transfers, v, root.mcp-audit-enabled);
+                        }
+                    }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Audit log" : "操作审计日志";
+                    desc: root.lang-en
+                        ? "Records every MCP and CLI operation per host in mcp-audit.jsonl beside sessions.json, with secrets redacted and a tamper-evident hash chain. View it with meatshell cli audit."
+                        : "按主机记录每次 MCP 和 CLI 操作，写入 sessions.json 旁的 mcp-audit.jsonl；敏感信息已脱敏，并以哈希链防篡改。可用 meatshell cli audit 查看。";
+                    show-divider: false;
+                    Switch {
+                        on: root.mcp-audit-enabled;
+                        toggled(v) => {
+                            root.mcp-audit-enabled = v;
+                            root.set-mcp-permissions(root.mcp-enabled, root.mcp-use-saved-credentials, root.mcp-allow-commands, root.mcp-allow-file-transfers, root.mcp-allow-sudo, v);
                         }
                     }
                 }

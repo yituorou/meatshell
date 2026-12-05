@@ -3,6 +3,10 @@
 //! CLI and MCP are adapters over this module. Protocol framing, argument
 //! presentation, and human-readable output stay in their respective adapters.
 
+#[path = "impls/audit.rs"]
+mod audit;
+#[path = "impls/command_context.rs"]
+mod command_context;
 #[path = "impls/sftp.rs"]
 mod sftp;
 #[path = "struct/mod.rs"]

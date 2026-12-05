@@ -69,14 +69,19 @@ fn base_definitions() -> Value {
         },
         {
             "name": "run_command",
-            "description": "Execute one non-interactive command on a saved SSH session. Requires the MCP saved-credentials and arbitrary-command permissions.",
+            "description": "Execute one non-interactive command on a saved SSH session. Requires the MCP saved-credentials and arbitrary-command permissions. Input is closed after `stdin`, so a prompt (for example a package manager's Y/n) reads the supplied answer or end of input instead of hanging. `sudo` / `run_as` additionally require the MCP sudo permission; the session's saved password is piped to sudo on stdin and never appears in the command line or the result. Exit status 125 means `cwd` could not be entered; 126 means sudo rejected the saved password. Every call is recorded in MeatShell's audit log (see list_audit_log).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string", "description": "Stable session id returned by list_sessions." },
                     "command": { "type": "string", "minLength": 1 },
                     "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 },
-                    "max_output_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304, "default": 1048576 }
+                    "max_output_bytes": { "type": "integer", "minimum": 1024, "maximum": 4194304, "default": 1048576 },
+                    "cwd": { "type": "string", "minLength": 1, "description": "Remote working directory to run the command in." },
+                    "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables for the command, as NAME: value. Values are visible in the remote host's process list while the command starts, so do not pass secrets here." },
+                    "stdin": { "type": "string", "maxLength": 65536, "description": "Text written to the command's standard input before it is closed, e.g. \"y\\n\" to confirm a prompt." },
+                    "sudo": { "type": "boolean", "default": false, "description": "Run the command with sudo as root (or as run_as). Requires the MCP sudo permission." },
+                    "run_as": { "type": "string", "minLength": 1, "description": "Run the command as this account through sudo, e.g. postgres. Implies sudo." }
                 },
                 "required": ["session_id", "command"],
                 "additionalProperties": false
@@ -124,6 +129,21 @@ fn base_definitions() -> Value {
                 "required": ["session_id", "local_path", "remote_directory"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "list_audit_log",
+            "description": "Read MeatShell's audit log of automation operations (commands, file reads and transfers, imports), newest first. Each record names the target host, what was requested with secrets redacted, and how it ended; command output is never logged. Filter by host to review one server. The result also lists every host in the log and whether the log's hash chain verified (an edited or deleted record breaks it).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Only records for this host name or address (case-insensitive exact match)." },
+                    "target_session_id": { "type": "string", "description": "Only records for this saved session id." },
+                    "tool": { "type": "string", "description": "Only records of this tool, e.g. run_command." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         },
         {
             "name": "download_file",
@@ -191,6 +211,7 @@ mod tests {
                 .cloned()
                 .unwrap_or(json!(1)),
             "boolean" => property.get("default").cloned().unwrap_or(json!(true)),
+            "object" => json!({ "SAMPLE": "1" }),
             other => panic!("unhandled schema type {other} for {key}"),
         }
     }

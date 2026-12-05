@@ -89,7 +89,7 @@ pub(crate) const COMMANDS: &[CommandHelp] = &[
     CommandHelp {
         name: "exec",
         summary: "Run a command on a remote session and print its output",
-        usage: "meatshell cli exec <session-id> [--timeout <seconds>] [--json] -- <command>",
+        usage: "meatshell cli exec <session-id> [--timeout <seconds>] [--cwd <dir>] [--env NAME=value]... [--stdin <text>] [--sudo] [--run-as <user>] [--json] -- <command>",
         args: &[
             ArgHelp {
                 name: "<session-id>",
@@ -98,6 +98,26 @@ pub(crate) const COMMANDS: &[CommandHelp] = &[
             ArgHelp {
                 name: "--timeout <seconds>",
                 description: "Give up after this many seconds (default 30)",
+            },
+            ArgHelp {
+                name: "--cwd <dir>",
+                description: "Run the command in this remote directory (exit 125 if it cannot be entered)",
+            },
+            ArgHelp {
+                name: "--env NAME=value",
+                description: "Set an environment variable for the command; repeat for more",
+            },
+            ArgHelp {
+                name: "--stdin <text>",
+                description: "Feed this text to the command's input, e.g. answers to prompts",
+            },
+            ArgHelp {
+                name: "--sudo",
+                description: "Run with sudo as root, using the session's saved password",
+            },
+            ArgHelp {
+                name: "--run-as <user>",
+                description: "Run as another account through sudo (implies --sudo)",
             },
             ArgHelp {
                 name: "--json",
@@ -111,6 +131,39 @@ pub(crate) const COMMANDS: &[CommandHelp] = &[
         examples: &[
             "meatshell cli exec 3f9c1a -- uptime",
             "meatshell cli exec 3f9c1a --timeout 60 -- ls -la /var/log",
+            "meatshell cli exec 3f9c1a --sudo --cwd /etc/nginx -- nginx -t",
+            "meatshell cli exec 3f9c1a --stdin \"y\" -- apt-get remove old-package",
+        ],
+    },
+    CommandHelp {
+        name: "audit",
+        summary: "Show the audit log of CLI and MCP operations",
+        usage: "meatshell cli audit [--host <host>] [--session <session-id>] [--tool <tool>] [--limit <n>] [--json]",
+        args: &[
+            ArgHelp {
+                name: "--host <host>",
+                description: "Only operations against this host",
+            },
+            ArgHelp {
+                name: "--session <session-id>",
+                description: "Only operations on this saved session",
+            },
+            ArgHelp {
+                name: "--tool <tool>",
+                description: "Only this tool, e.g. run_command",
+            },
+            ArgHelp {
+                name: "--limit <n>",
+                description: "Newest n records (default 50, at most 500)",
+            },
+            ArgHelp {
+                name: "--json",
+                description: "Print machine-readable JSON, including the hash-chain check",
+            },
+        ],
+        examples: &[
+            "meatshell cli audit --host 192.168.100.41",
+            "meatshell cli audit --tool run_command --limit 20 --json",
         ],
     },
     CommandHelp {

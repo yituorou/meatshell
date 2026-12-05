@@ -180,7 +180,7 @@ def main():
             assert request(listing, token(sub='mallory'), a)[0] == 403
             assert request(listing, token(exp=int(time.time())-1), a)[0] == 401
             status, _, listed = request(listing, alice, a)
-            assert status == 200 and len(listed['result']['tools']) == 8
+            assert status == 200 and len(listed['result']['tools']) == 9
             assert all(t.get('securitySchemes') == t.get('_meta', {}).get('securitySchemes') and t['securitySchemes'][0]['type'] == 'oauth2' for t in listed['result']['tools'])
             assert request(method='GET', auth=alice, session=a)[0] == 405
             print('PASS: authenticated initialize/list, OAuth tool metadata and principal session isolation')
