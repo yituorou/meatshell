@@ -597,13 +597,18 @@ pub(super) fn wire(ctx: &WinCtx) {
         let registry = registry.clone();
         let (proc, sys, editor) = detached.clone();
         window.on_set_wallpaper_frost(move |on: bool| {
+            // Each display mode starts from its own transparency preset (20%
+            // transparency, 60% frosted glass); the slider adjusts it after.
+            let overlay = ConfigStore::wallpaper_mode_overlay(on);
             {
                 let mut s = store.borrow_mut();
                 s.set_wallpaper_frost(on);
+                s.set_wallpaper_overlay(overlay);
                 let _ = s.save();
             }
             if let Some(w) = weak.upgrade() {
                 w.set_wallpaper_frost(on);
+                w.set_wallpaper_overlay(overlay);
                 sync_detached(&w, &proc, &sys, &editor);
             }
             registry.broadcast_config_changed();

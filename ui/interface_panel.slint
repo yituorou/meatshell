@@ -2070,8 +2070,8 @@ export component InterfacePanel inherits Rectangle {
                 SettingRow {
                     label: root.lang-en ? "Wallpaper display mode" : "壁纸显示模式";
                     desc: root.lang-en
-                        ? "Transparency keeps the wallpaper sharp behind translucent panels. Frosted glass blurs it and tints it light or dark to match the theme, so bright wallpapers don't glare between panels."
-                        : "透明：壁纸保持清晰，透过半透明面板显示。毛玻璃：将壁纸模糊，并按浅色 / 深色主题蒙上对应色调，避免亮色壁纸在面板间隙处过于刺眼。";
+                        ? "Transparency keeps the wallpaper sharp behind translucent panels. Frosted glass blurs it and tints it light or dark to match the theme, so bright wallpapers don't glare between panels. Switching mode sets wallpaper transparency to 20% (transparency) or 60% (frosted glass); adjust it below."
+                        : "透明：壁纸保持清晰，透过半透明面板显示。毛玻璃：将壁纸模糊，并按浅色 / 深色主题蒙上对应色调，避免亮色壁纸在面板间隙处过于刺眼。切换模式时，壁纸遮罩透明度会设为 20%（透明）或 60%（毛玻璃），之后可在下方调整。";
                     show-divider: false;
                     ComboBox {
                         width: 150px;

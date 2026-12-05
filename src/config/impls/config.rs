@@ -1912,6 +1912,15 @@ impl ConfigStore {
     pub fn set_wallpaper_overlay(&mut self, v: f32) {
         self.cache.wallpaper_overlay = v.clamp(0.30, 1.0);
     }
+    /// Panel opacity a wallpaper display mode starts from: transparency 20%
+    /// for "transparency", 60% for frosted glass.
+    pub fn wallpaper_mode_overlay(frost: bool) -> f32 {
+        1.0 - if frost {
+            FROSTED_MODE_WALLPAPER_TRANSPARENCY
+        } else {
+            TRANSPARENT_MODE_WALLPAPER_TRANSPARENCY
+        }
+    }
     /// Panel layout: false = rounded floating cards with gaps (default),
     /// true = square flush panels divided by 1px lines.
     pub fn flat_panels(&self) -> bool {
@@ -2762,6 +2771,17 @@ mod tests {
         let _ = std::fs::remove_file(&store.path);
     }
 
+
+    #[test]
+    fn wallpaper_modes_preset_the_transparency_slider() {
+        let mut store = temp_store();
+        // The slider shows round((1 - overlay) * 100) percent.
+        let shown = |overlay: f32| ((1.0 - overlay) * 100.0).round() as i32;
+        store.set_wallpaper_overlay(ConfigStore::wallpaper_mode_overlay(false));
+        assert_eq!(shown(store.wallpaper_overlay()), 20);
+        store.set_wallpaper_overlay(ConfigStore::wallpaper_mode_overlay(true));
+        assert_eq!(shown(store.wallpaper_overlay()), 60);
+    }
 
     #[test]
     fn issue_590_group_paths_normalize_and_relate() {

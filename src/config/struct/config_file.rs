@@ -69,6 +69,11 @@ pub(crate) const PREVIOUS_DEFAULT_WALLPAPER_OVERLAY: f32 =
     1.0 - PREVIOUS_DEFAULT_WALLPAPER_TRANSPARENCY;
 pub(crate) const DEFAULT_WALLPAPER_TRANSPARENCY: f32 = 0.15;
 pub(crate) const DEFAULT_WALLPAPER_OVERLAY: f32 = 1.0 - DEFAULT_WALLPAPER_TRANSPARENCY;
+/// Wallpaper transparency each display mode starts from: choosing a mode in
+/// Settings moves the transparency slider here, and it stays adjustable. A
+/// sharp wallpaper needs more panel behind text; a blurred one can show more.
+pub(crate) const TRANSPARENT_MODE_WALLPAPER_TRANSPARENCY: f32 = 0.20;
+pub(crate) const FROSTED_MODE_WALLPAPER_TRANSPARENCY: f32 = 0.60;
 
 pub(crate) fn default_sidebar_width() -> f32 {
     220.0
