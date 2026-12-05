@@ -1260,6 +1260,12 @@ impl ConfigStore {
     pub fn set_right_click_copy(&mut self, enabled: bool) {
         self.cache.right_click_copy = enabled;
     }
+    pub fn osc52_clipboard_enabled(&self) -> bool {
+        !self.cache.osc52_clipboard_disabled
+    }
+    pub fn set_osc52_clipboard_enabled(&mut self, enabled: bool) {
+        self.cache.osc52_clipboard_disabled = !enabled;
+    }
 
     pub fn set_paste_confirm_enabled(&mut self, enabled: bool) {
         self.cache.paste_confirm_disabled = !enabled;

@@ -219,6 +219,11 @@ pub struct ConfigFile {
     /// Right-click copies a selection or pastes when no selection exists.
     #[serde(default)]
     pub right_click_copy: bool,
+    /// Stored inverted so configs from before #605 get the default: remote
+    /// programs (tmux, Claude Code, Codex, Neovim) may copy to the local
+    /// clipboard with OSC 52. Reading the clipboard is never allowed.
+    #[serde(default)]
+    pub osc52_clipboard_disabled: bool,
     /// Stored inverted so Ctrl+Alt+V, Shift+Insert, and middle-click paste stay
     /// enabled for existing users (#300).
     #[serde(default)]

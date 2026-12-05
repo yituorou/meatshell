@@ -46,6 +46,9 @@ pub(crate) struct TermBuffer {
     pub(crate) displayed_text: Vec<String>,
     pub(crate) csi_state: CsiState,
     pub(crate) csi_pending: Vec<u8>,
+    /// Text a remote program asked to put on the clipboard with OSC 52
+    /// (#605), waiting for the output pump to apply it. Last write wins.
+    pub(crate) osc52_clipboard: Option<String>,
     pub(crate) raw: VecDeque<u8>,
     /// Plain-text transcript of this tab's output, when session logging is
     /// on for it (#265). Dropping the buffer (tab close) closes the file.

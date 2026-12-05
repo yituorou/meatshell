@@ -944,6 +944,8 @@ export component AppWindow inherits Window {
     in-out property <bool> paste-confirm-enabled: true;
     in-out property <bool> right-click-copy: false;
     callback set-right-click-copy(bool);
+    in-out property <bool> osc52-clipboard: true;   // #605
+    callback set-osc52-clipboard(bool);
     callback set-paste-confirm-enabled(bool);
     in-out property <bool> extra-paste-shortcuts-enabled: true;
     callback set-extra-paste-shortcuts-enabled(bool);
@@ -5927,6 +5929,7 @@ export component AppWindow inherits Window {
                     session-log-dir-custom: root.session-log-dir-custom;
                     paste-confirm-enabled <=> root.paste-confirm-enabled;
                     right-click-copy <=> root.right-click-copy;
+                    osc52-clipboard <=> root.osc52-clipboard;
                     extra-paste-shortcuts-enabled <=> root.extra-paste-shortcuts-enabled;
                     prompt-hint-enabled <=> root.prompt-hint-enabled;
                     ssh-keepalive-enabled <=> root.ssh-keepalive-enabled;
@@ -6059,6 +6062,7 @@ export component AppWindow inherits Window {
                     open-session-log-dir => { root.open-session-log-dir(); }
                     set-paste-confirm-enabled(v) => { root.set-paste-confirm-enabled(v); }
                     set-right-click-copy(v) => { root.set-right-click-copy(v); }
+                    set-osc52-clipboard(v) => { root.set-osc52-clipboard(v); }
                     set-extra-paste-shortcuts-enabled(v) => { root.set-extra-paste-shortcuts-enabled(v); }
                     set-prompt-hint-enabled(v) => { root.set-prompt-hint-enabled(v); }
                     set-ssh-keepalive(on, interval, max) => { root.set-ssh-keepalive(on, interval, max); }

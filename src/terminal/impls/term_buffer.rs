@@ -594,6 +594,19 @@ impl TermBuffer {
         out
     }
 
+    /// A complete OSC sequence sits in `csi_pending`. OSC 52 (clipboard,
+    /// #605) is consumed here; every other OSC goes on to the parser.
+    fn finish_osc(&mut self, display: &mut Vec<u8>) {
+        if self.csi_pending.starts_with(OSC52_PREFIX) {
+            if let Some(text) = parse_osc52(&self.csi_pending) {
+                self.osc52_clipboard = Some(text);
+            }
+            self.csi_pending.clear();
+        } else {
+            display.extend(self.csi_pending.drain(..));
+        }
+    }
+
     /// Feed bytes to vt100 and capture scrolled-off lines into history.
     ///
     /// We detect scroll by diffing the screen before/after a `process`, which
@@ -695,13 +708,14 @@ impl TermBuffer {
                 CsiState::Osc => {
                     self.csi_pending.push(byte);
                     if byte == 0x07 {
-                        display.extend(self.csi_pending.drain(..));
+                        self.finish_osc(&mut display);
                         self.csi_state = CsiState::Normal;
                     } else if byte == 0x1b {
                         self.csi_state = CsiState::OscEsc;
-                    } else if self.csi_pending.len() > 4096 {
+                    } else if self.csi_pending.len() > osc_buffer_limit(&self.csi_pending) {
                         // Malformed/unbounded OSC: stop buffering, same escape
-                        // hatch as the CSI arm below.
+                        // hatch as the CSI arm below. The parser ignores the
+                        // rest, so an oversized OSC 52 simply does nothing.
                         display.extend(self.csi_pending.drain(..));
                         self.csi_state = CsiState::Normal;
                     }
@@ -710,7 +724,7 @@ impl TermBuffer {
                     self.csi_pending.push(byte);
                     if byte == b'\\' {
                         // ST terminator.
-                        display.extend(self.csi_pending.drain(..));
+                        self.finish_osc(&mut display);
                         self.csi_state = CsiState::Normal;
                     } else {
                         self.csi_state = CsiState::Osc;
@@ -1101,5 +1115,81 @@ impl TermBuffer {
             scroll_max: self.history.len() as i32,
             scroll_offset: self.view_offset as i32,
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OSC 52: remote programs setting the local clipboard (#605)
+// ---------------------------------------------------------------------------
+// `ESC ] 52 ; <selection> ; <base64> (BEL | ESC \\)` is how tmux copy-mode,
+// Claude Code, Codex, Neovim and others copy over SSH, where they cannot reach
+// the local clipboard any other way. Only writes are honoured: a query
+// (`<base64>` = "?") would let any remote program read the clipboard, so it is
+// never answered.
+
+const OSC52_PREFIX: &[u8] = b"\x1b]52;";
+/// Largest OSC 52 sequence buffered (base64), ~3 MiB of copied text.
+pub(crate) const OSC52_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Every other OSC (titles, colours, hyperlinks) stays small.
+const OSC_MAX_BYTES: usize = 4096;
+
+fn osc_buffer_limit(pending: &[u8]) -> usize {
+    if pending.starts_with(OSC52_PREFIX) || OSC52_PREFIX.starts_with(pending) {
+        OSC52_MAX_BYTES
+    } else {
+        OSC_MAX_BYTES
+    }
+}
+
+/// The text of a complete OSC 52 write, or `None` for queries, clears, and
+/// payloads that are not base64-encoded UTF-8.
+pub(crate) fn parse_osc52(sequence: &[u8]) -> Option<String> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    use base64::Engine as _;
+    let body = sequence.strip_prefix(OSC52_PREFIX)?;
+    let body = body
+        .strip_suffix(b"\x07")
+        .or_else(|| body.strip_suffix(b"\x1b\\"))?;
+    // `<selection>;` — c (clipboard), p (primary), s, 0-7; all go to the one
+    // clipboard this platform has.
+    let split = body.iter().position(|&b| b == b';')?;
+    let data = &body[split + 1..];
+    if data.is_empty() || data == b"?" {
+        return None;
+    }
+    // Some senders drop the padding or wrap long lines.
+    let cleaned: Vec<u8> = data.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+    let engine = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let bytes = engine.decode(cleaned).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod osc52_tests {
+    use super::*;
+
+    #[test]
+    fn writes_decode_and_queries_are_refused() {
+        assert_eq!(parse_osc52(b"\x1b]52;c;aGVsbG8gd29ybGQ=\x07").as_deref(), Some("hello world"));
+        // ST terminator, empty selection, no padding, CJK text.
+        assert_eq!(parse_osc52(b"\x1b]52;;5L2g5aW9\x1b\\").as_deref(), Some("你好"));
+        assert_eq!(parse_osc52(b"\x1b]52;c;aGk\x07").as_deref(), Some("hi"));
+        // A query must never be answered; clears and junk are ignored.
+        assert_eq!(parse_osc52(b"\x1b]52;c;?\x07"), None);
+        assert_eq!(parse_osc52(b"\x1b]52;c;\x07"), None);
+        assert_eq!(parse_osc52(b"\x1b]52;c;!!notbase64\x07"), None);
+        assert_eq!(parse_osc52(b"\x1b]52;c;//79\x07"), None, "not UTF-8");
+    }
+
+    #[test]
+    fn only_osc52_gets_the_large_buffer() {
+        assert_eq!(osc_buffer_limit(b"\x1b]52;c;AAAA"), OSC52_MAX_BYTES);
+        assert_eq!(osc_buffer_limit(b"\x1b]5"), OSC52_MAX_BYTES, "still could be 52");
+        assert_eq!(osc_buffer_limit(b"\x1b]0;title"), OSC_MAX_BYTES);
+        assert_eq!(osc_buffer_limit(b"\x1b]8;;http"), OSC_MAX_BYTES);
     }
 }

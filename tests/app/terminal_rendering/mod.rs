@@ -40,6 +40,7 @@ fn make_buf(
         displayed_text: Vec::new(),
         csi_state: CsiState::Normal,
         csi_pending: Vec::new(),
+        osc52_clipboard: None,
         raw: std::collections::VecDeque::new(),
         session_log: None,
         session_log_spec: None,
@@ -709,4 +710,25 @@ fn alt_screen_erases_do_not_wipe_normal_scrollback() {
     let _ = buf.ingest(b"\x1b[?1049l");
     assert!(!buf.parser.screen().alternate_screen());
     assert_eq!(buf.history.len(), hist_len);
+}
+
+#[test]
+fn osc52_copy_reaches_the_clipboard_slot_without_touching_the_screen() {
+    // #605: tmux copy-mode / Claude Code / Codex copy over SSH with OSC 52,
+    // often split across reads.
+    let mut buffer = make_buf(5, 40, &[], &[], 0);
+    let replies = buffer.ingest(b"before \x1b]52;c;Y29waWVk");
+    assert!(replies.is_empty());
+    assert_eq!(buffer.osc52_clipboard, None, "not complete yet");
+    buffer.ingest(b"IHRleHQ=\x07after");
+    assert_eq!(buffer.osc52_clipboard.as_deref(), Some("copied text"));
+    let screen = buffer.parser.screen().contents();
+    assert!(screen.contains("before after"), "{screen:?}");
+    assert!(!screen.contains("Y29w"), "payload must not be drawn: {screen:?}");
+
+    // A clipboard query is swallowed and never answered.
+    buffer.osc52_clipboard = None;
+    let replies = buffer.ingest(b"\x1b]52;c;?\x1b\\");
+    assert!(replies.is_empty());
+    assert_eq!(buffer.osc52_clipboard, None);
 }

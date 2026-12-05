@@ -1672,6 +1672,18 @@ async fn run_sftp(
                     }
                 }
             }
+            // Clipboard image / file paste into the terminal (#605). Own task,
+            // so a large file never stalls the panel.
+            SftpCommand::PutPaste { name, bytes, reply } => {
+                let sftp = sftp.clone();
+                let home = home.clone();
+                transfers.spawn(async move {
+                    let result = put_paste(&sftp, &home, &name, &bytes)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = reply.send(result);
+                });
+            }
             // Drag-out to the OS file manager (#504). Both run on their own
             // task so the panel keeps listing while Explorer copies.
             SftpCommand::WalkForExport { roots, reply } => {
@@ -2091,6 +2103,65 @@ async fn read_text_guarded(
         bytes.extend_from_slice(&chunk[..count]);
     }
     validate_editor_text(bytes).map_err(editor_rejection_message)
+}
+
+/// Remote folder for pasted clipboard content (#605), under the home so it
+/// stays private: screenshots can hold anything, and /tmp is shared.
+pub(crate) fn paste_dir(home: &str) -> String {
+    format!("{}/.cache/meatshell/paste", home.trim_end_matches('/'))
+}
+
+/// Pastes older than this are removed when the next one arrives.
+const PASTE_KEEP_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Write one pasted file into the paste folder (0700) as `name` (0600) and
+/// return its absolute path.
+async fn put_paste(sftp: &SftpSession, home: &str, name: &str, bytes: &[u8]) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        anyhow::bail!("invalid paste name {name}");
+    }
+    let dir = paste_dir(home);
+    let home = home.trim_end_matches('/');
+    for folder in [format!("{home}/.cache"), format!("{home}/.cache/meatshell"), dir.clone()] {
+        // Already existing is the normal case; a real failure shows up below.
+        let _ = sftp.create_dir(&folder).await;
+    }
+    let _ = sftp.set_metadata(&dir, chmod_attributes(0o700)).await;
+    prune_old_pastes(sftp, &dir).await;
+
+    let path = format!("{dir}/{name}");
+    let mut file = sftp
+        .create(&path)
+        .await
+        .with_context(|| format!("create {path}"))?;
+    // Owner-only before any content lands in it.
+    let _ = sftp.set_metadata(&path, chmod_attributes(0o600)).await;
+    file.write_all(bytes).await.context("write pasted file")?;
+    file.flush().await.context("flush pasted file")?;
+    let _ = file.shutdown().await;
+    Ok(path)
+}
+
+/// Remove pastes past `PASTE_KEEP_SECS`; only files this feature names.
+async fn prune_old_pastes(sftp: &SftpSession, dir: &str) {
+    let Ok(entries) = sftp.read_dir(dir).await else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for entry in entries {
+        let name = entry.file_name();
+        if !name.starts_with("paste-") {
+            continue;
+        }
+        let modified = entry.metadata().mtime.unwrap_or(0) as u64;
+        if modified > 0 && now.saturating_sub(modified) > PASTE_KEEP_SECS {
+            let _ = sftp.remove_file(format!("{dir}/{name}")).await;
+        }
+    }
 }
 
 /// Overwrite a remote file with the given text (CREATE | WRITE | TRUNCATE).

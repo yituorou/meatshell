@@ -26,6 +26,7 @@ mod hit_test;
 mod editor_syntax;
 #[cfg(windows)]
 mod jump_list;
+mod clipboard_paste;
 mod key_input;
 pub mod launch;
 mod local_shells;

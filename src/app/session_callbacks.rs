@@ -1670,6 +1670,7 @@ pub(super) fn wire_session_callbacks(
                     displayed_text: Vec::new(),
                     csi_state: CsiState::Normal,
                     csi_pending: Vec::new(),
+                    osc52_clipboard: None,
                     raw: std::collections::VecDeque::new(),
                     session_log: None,
                     session_log_spec: session_log_spec(&session),

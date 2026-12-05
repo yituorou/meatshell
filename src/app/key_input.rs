@@ -11,6 +11,9 @@ pub(super) fn wire_key_input(
     store: Rc<RefCell<ConfigStore>>,
     ctx: ConnectCtx,
 ) {
+    // For pasting images / copied files (#605); taken before `ctx` moves.
+    let paste_sftp_handles = ctx.sftp_handles.clone();
+    let paste_tab_statuses = ctx.tab_statuses.clone();
     wire_tunnel_callbacks(
         window,
         handles.clone(),
@@ -913,6 +916,8 @@ pub(super) fn wire_key_input(
         let bufs = bufs.clone();
         let weak = window.as_weak();
         let pending_paste = pending_paste.clone();
+        let sftp_handles = paste_sftp_handles.clone();
+        let tab_statuses = paste_tab_statuses.clone();
         window.on_paste_from_clipboard(move |tab_id: SharedString| {
             // Clone the (Send) command sender for this tab so the clipboard read
             // can run off the UI thread.  Reading arboard on the event-loop
@@ -928,11 +933,44 @@ pub(super) fn wire_key_input(
                 .upgrade()
                 .map(|w| w.get_paste_confirm_enabled())
                 .unwrap_or(true);
+            // Where an image or copied file would have to go if the clipboard
+            // holds no text (#605): the tab's SFTP connection, or this
+            // machine for a local shell. Serial / Telnet tabs have neither.
+            let paste_target = sftp_handles
+                .lock()
+                .ok()
+                .and_then(|h| h.get(tab_id.as_str()).map(|s| s.commands.clone()))
+                .map(clipboard_paste::PasteTarget::Remote)
+                .or_else(|| {
+                    tab_statuses
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get(tab_id.as_str()).map(|status| status.is_local))
+                        .filter(|is_local| *is_local)
+                        .map(|_| clipboard_paste::PasteTarget::Local)
+                });
             let weak = weak.clone();
             let pending_paste = pending_paste.clone();
             let tab_id = tab_id.to_string();
             std::thread::spawn(move || {
-                match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
+                let mut clipboard = match arboard::Clipboard::new() {
+                    Ok(clipboard) => clipboard,
+                    Err(e) => {
+                        tracing::warn!("paste_from_clipboard: clipboard error: {}", e);
+                        return;
+                    }
+                };
+                let text = clipboard.get_text().ok().filter(|text| !text.is_empty());
+                if text.is_none() {
+                    if let Some(target) = paste_target {
+                        if let Some(payload) = clipboard_paste::read_clipboard_payload(&mut clipboard) {
+                            drop(clipboard);
+                            paste_clipboard_payload(&weak, &tab_id, &sender, bracketed, target, payload);
+                            return;
+                        }
+                    }
+                }
+                match text.ok_or(arboard::Error::ContentNotAvailable) {
                     Ok(text) => {
                         let force_review = text.len() > 100 * 1024;
                         if text.contains(['\r', '\n']) && (confirm_multiline || force_review) {
@@ -1534,6 +1572,49 @@ pub(super) fn wire_key_input(
                 }
             },
         );
+    }
+}
+
+/// Turn an image or copied files on the clipboard into file paths the tab's
+/// program can open, and paste those (#605). Runs on the paste thread; the
+/// SFTP status line says what is happening, since an upload takes a moment
+/// and a notice inside the terminal would corrupt an agent's screen.
+fn paste_clipboard_payload(
+    weak: &slint::Weak<AppWindow>,
+    tab_id: &str,
+    sender: &tokio::sync::mpsc::UnboundedSender<SessionCommand>,
+    bracketed: bool,
+    target: clipboard_paste::PasteTarget,
+    payload: clipboard_paste::ClipboardPayload,
+) {
+    let remote = matches!(target, clipboard_paste::PasteTarget::Remote(_));
+    let status = |message: String| {
+        if !remote {
+            return;
+        }
+        let weak = weak.clone();
+        let tab_id = tab_id.to_string();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                set_sftp_status(&w, &tab_id, &message);
+            }
+        });
+    };
+    status(if payload.is_image() {
+        t("正在上传粘贴的图片…", "Uploading pasted image…").to_string()
+    } else {
+        t("正在上传粘贴的文件…", "Uploading pasted files…").to_string()
+    });
+    match clipboard_paste::store_payload(&target, payload) {
+        Ok(paths) => {
+            let text = clipboard_paste::paths_to_paste(&paths, !remote);
+            let _ = sender.send(SessionCommand::RawInput(encode_pasted_text(&text, bracketed)));
+            status(format!("{}: {}", t("已粘贴", "Pasted"), paths.join(" ")));
+        }
+        Err(err) => {
+            tracing::warn!("paste_from_clipboard: {err:#}");
+            status(format!("{}: {err:#}", t("粘贴失败", "Paste failed")));
+        }
     }
 }
 

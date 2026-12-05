@@ -112,6 +112,15 @@ pub enum SftpCommand {
     /// Drag-out finished (Explorer released the data): report the drag's
     /// final state in the Transfers panel.
     FinishDragTransfer(Arc<DragTransfer>),
+    /// Pasted clipboard content (#605): write `bytes` as `name` into the
+    /// owner-only paste folder under the remote home and reply with its
+    /// absolute path, so the terminal can paste that path (Claude Code,
+    /// Codex and similar agents attach an image given its path).
+    PutPaste {
+        name: String,
+        bytes: Vec<u8>,
+        reply: std::sync::mpsc::Sender<Result<String, String>>,
+    },
     /// Gracefully shut down the SFTP worker.
     Close,
 }

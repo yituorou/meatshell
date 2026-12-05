@@ -150,12 +150,27 @@ pub(super) fn handle_scrollback_key(buf: &mut TermBuffer, key: ScrollbackKey) ->
     true
 }
 
+/// Whether remote programs may set the clipboard with OSC 52 (#605).
+/// Process-wide: Settings flips it, every output pump reads it.
+pub(super) static OSC52_CLIPBOARD_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
 pub(super) fn ingest_terminal_output(bufs: &TermBuffers, tab_id: &str, chunk: &[u8]) -> Vec<u8> {
-    if let Some(h) = term_buf(bufs, tab_id) {
-        with_pump_lock(&h, |buf| buf.ingest(chunk))
-    } else {
-        Vec::new()
+    let Some(h) = term_buf(bufs, tab_id) else {
+        return Vec::new();
+    };
+    let (replies, copied) = with_pump_lock(&h, |buf| {
+        let replies = buf.ingest(chunk);
+        (replies, buf.osc52_clipboard.take())
+    });
+    if let Some(text) = copied {
+        if OSC52_CLIPBOARD_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            // Off the pump thread: the clipboard can block (see the copy
+            // handler in key_input).
+            std::thread::spawn(move || clipboard_set_text(text));
+        }
     }
+    replies
 }
 
 /// Header details and override for a tab's session log (#265); `None` for

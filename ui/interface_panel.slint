@@ -836,6 +836,7 @@ export component InterfacePanel inherits Rectangle {
     in property <bool> session-log-dir-custom;
     in-out property <bool> paste-confirm-enabled: true;
     in-out property <bool> right-click-copy: false;
+    in-out property <bool> osc52-clipboard: true;   // #605
     in-out property <bool> extra-paste-shortcuts-enabled: true;
     in-out property <bool> prompt-hint-enabled: true;
     // SSH keepalive (Settings › Connection, #515).
@@ -1018,6 +1019,7 @@ export component InterfacePanel inherits Rectangle {
     callback open-session-log-dir();
     callback set-paste-confirm-enabled(bool);
     callback set-right-click-copy(bool);
+    callback set-osc52-clipboard(bool);
     callback set-extra-paste-shortcuts-enabled(bool);
     callback set-prompt-hint-enabled(bool);
     callback set-ssh-keepalive(bool /* enabled */, int /* interval s */, int /* max missed */);
@@ -1449,6 +1451,16 @@ export component InterfacePanel inherits Rectangle {
                     Switch {
                         on: root.right-click-copy;
                         toggled(v) => { root.right-click-copy = v; root.set-right-click-copy(v); }
+                    }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Let remote programs copy to the clipboard" : "允许远程程序复制到剪贴板";
+                    desc: root.lang-en
+                        ? "tmux, Claude Code, Codex, Neovim and others copy over SSH with OSC 52. They can only write the clipboard, never read it. In tmux, set set-clipboard on."
+                        : "tmux、Claude Code、Codex、Neovim 等通过 OSC 52 在 SSH 中复制。远程程序只能写入剪贴板，不能读取。tmux 中请设置 set-clipboard on。";
+                    Switch {
+                        on: root.osc52-clipboard;
+                        toggled(v) => { root.osc52-clipboard = v; root.set-osc52-clipboard(v); }
                     }
                 }
                 SettingRow {

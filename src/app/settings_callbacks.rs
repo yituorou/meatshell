@@ -216,6 +216,23 @@ pub(super) fn wire_interface_toggles(
     window.set_download_always_ask(store.borrow().download_always_ask());
     window.set_paste_confirm_enabled(store.borrow().paste_confirm_enabled());
     window.set_right_click_copy(store.borrow().right_click_copy());
+    window.set_osc52_clipboard(store.borrow().osc52_clipboard_enabled());
+    OSC52_CLIPBOARD_ENABLED.store(
+        store.borrow().osc52_clipboard_enabled(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    {
+        let store = store.clone();
+        let registry = registry.clone();
+        window.on_set_osc52_clipboard(move |enabled| {
+            OSC52_CLIPBOARD_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+            let mut store = store.borrow_mut();
+            store.set_osc52_clipboard_enabled(enabled);
+            let _ = store.save();
+            drop(store);
+            registry.broadcast_config_changed();
+        });
+    }
     {
         let store = store.clone();
         let registry = registry.clone();
