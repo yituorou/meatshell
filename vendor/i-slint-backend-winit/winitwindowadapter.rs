@@ -567,6 +567,16 @@ impl WinitWindowAdapter {
         !window_item.background().is_opaque() || window_item.no_frame()
     }
 
+    /// MeatShell patch: on Windows the app hook disables the transparent-window
+    /// compatibility path, but a frameless popup that draws its own drop shadow
+    /// needs per-pixel alpha in the reserved margin. Honour a non-opaque window
+    /// background here; ordinary opaque windows (the main window) keep their
+    /// composited surface and DWM rounded corners untouched.
+    #[cfg(target_os = "windows")]
+    fn wants_transparent(window_item: core::pin::Pin<&corelib::items::WindowItem>) -> bool {
+        !window_item.background().is_opaque()
+    }
+
     pub fn ensure_window(
         &self,
         active_event_loop: &ActiveEventLoop,
@@ -614,10 +624,11 @@ impl WinitWindowAdapter {
             window_attributes = window_attributes.with_transparent(false);
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(window_item) = WindowInner::from_pub(self.window()).window_item() {
             let transparent = Self::wants_transparent(window_item.as_pin_ref());
             window_attributes = window_attributes.with_transparent(transparent);
+            #[cfg(target_os = "macos")]
             self.transparent.set(transparent);
         }
 

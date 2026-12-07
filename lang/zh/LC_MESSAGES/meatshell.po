@@ -348,6 +348,15 @@ msgstr "命令"
 msgid "No processes"
 msgstr "无进程"
 
+msgid "No matching processes"
+msgstr "没有匹配的进程"
+
+msgid "Search name, PID or port (comma separated)…"
+msgstr "搜索进程名、PID 或端口（多个用英文逗号分隔）…"
+
+msgid "MEM (MB)"
+msgstr "内存(MB)"
+
 msgid "Quick"
 msgstr "快捷"
 

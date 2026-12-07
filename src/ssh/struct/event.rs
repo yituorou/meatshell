@@ -174,6 +174,12 @@ impl SessionHandle {
             .send(SessionCommand::SetResourceMonitoring(enabled));
     }
 
+    pub fn set_process_detail(&self, enabled: bool) {
+        let _ = self
+            .commands
+            .send(SessionCommand::SetProcessDetail(enabled));
+    }
+
     pub fn add_tunnel(&self, id: String, forward: PortForward) {
         let _ = self
             .commands

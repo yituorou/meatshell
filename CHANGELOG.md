@@ -5,6 +5,12 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **系统信息弹窗与进程窗口的外观保持一致。** 修复标题栏 logo 与「系统信息 - IP」文字未垂直居中的问题；无边框平台同样加入透明边距、圆角面板和随亮色 / 暗色主题调整的投影，右下角手柄可拖动调整窗口大小。
+- **The system-information window now matches the process window.** The title-bar icon and the "System information - IP" text are vertically aligned, and on frameless platforms the window gets the same transparent margin, rounded surface and theme-aware shadow, with a working bottom-right resize grip.
+
+- **进程窗口支持搜索，并新增内存列、命令悬浮提示与窗口阴影。** 分离的进程监视窗口新增“内存(MB)”列（RSS 换算，保留一位小数）；命令列被省略时，鼠标悬停会弹出完整内容；顶部搜索框可按应用名模糊匹配、PID 或监听端口过滤（多个关键词用英文逗号分隔，任一命中即显示），无匹配时给出提示。无边框窗口的可视区域四周留出透明边距并绘制投影，阴影颜色随亮色 / 暗色主题调整，使进程窗口与主界面明显区分。为支持按端口和更完整的应用名搜索，**进程窗口打开时**采样扩展到 160 个进程（CPU 相同时按内存排序）并读取 `ss` / `netstat` 的监听端口；窗口关闭后自动回到原来的 CPU 前 40 个轻量采样，不再扫描端口。
+- **Searchable process window with a memory column, command tooltips and a window shadow.** The detached process monitor gains a "MEM (MB)" column (RSS, one decimal); hovering a truncated command shows its full text, and a search box at the top filters by app name (`mysql` matches `mysqld`), PID or listening port (separate several searches with commas; any match is shown), with a dedicated empty-state message. The frameless window now keeps a transparent margin and draws a drop shadow coloured for the light or dark theme, so it reads as a distinct floating panel. **While the process window is open**, the sample grows to 160 processes (ties broken by memory) and listening ports are read from `ss` / `netstat`; closing it switches the session back to the original lightweight top-40 CPU sample without any port scan.
+
 ## [0.8.6] - 2026-12-05
 
 - **粘贴图片 / 文件时自动上传并粘贴路径（#605）。** 剪贴板里是截图、复制的图片或在资源管理器中复制的文件（没有文本）时，按 Ctrl+Shift+V、中键或右键粘贴，会通过当前标签页的 SFTP 连接上传到远端 `~/.cache/meatshell/paste/`（目录 0700、文件 0600，超过 7 天的自动清理），再把远端路径粘贴进终端，远端的 Claude Code、Codex 等 AI 工具可直接识别图片，tmux 中同样可用。本地终端会保存为本地临时文件。单个文件上限 50 MB，一次最多 10 个；上传进度和错误显示在 SFTP 状态栏。
