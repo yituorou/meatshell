@@ -1559,19 +1559,17 @@ pub(super) fn wire_key_input(
                     let buf = h.lock().unwrap();
                     let screen = buf.parser.screen();
                     let (rows, cols) = screen.dims();
-                    if buf.mouse_tracked {
-                        let encoding = screen.mouse_protocol_encoding();
-                        let (btn, release) = match kind {
-                            1 => (button as u8, true),  // release
-                            2 => (35, false),           // drag motion with button held
-                            _ => (button as u8, false), // press
-                        };
-                        Some(encode_mouse_event(
-                            btn, release, col, row, cols, rows, encoding,
-                        ))
-                    } else {
-                        None
+                    if !buf.mouse_tracked {
+                        return None;
                     }
+                    // A left drag is 32, not 35 (motion without a button),
+                    // and motion only goes out in ?1002 / ?1003 (#615).
+                    let (btn, release) =
+                        mouse_report_code(kind, button, screen.mouse_protocol_mode())?;
+                    let encoding = screen.mouse_protocol_encoding();
+                    Some(encode_mouse_event(
+                        btn, release, col, row, cols, rows, encoding,
+                    ))
                 }) else {
                     return false;
                 };

@@ -590,6 +590,11 @@ export component TerminalView inherits Rectangle {
     // Delay a tracked left-click until we know whether it is a click or a
     // drag. This keeps Vim mouse support while allowing normal text selection.
     property <bool> mouse-press-pending: false;
+    // The top-most layer forwards a tracked left press straight away; this
+    // remembers it so the matching release is forwarded too. Without it the
+    // remote saw `0 … 32 …` and never the release (`m` in SGR), so micro could
+    // not finish a drag selection and Pi could not complete a click (#615).
+    property <bool> mouse-forwarded: false;
     property <length> mouse-press-x: 0px;
     property <length> mouse-press-y: 0px;
     // Auto-scroll direction while drag-selecting past the visible edge.
@@ -1162,6 +1167,7 @@ export component TerminalView inherits Rectangle {
                                         if (root.selection.length > 0) {
                                             root.select-clear();
                                         }
+                                        root.mouse-forwarded = true;
                                         root.terminal-mouse(0, 0,
                                             floor(self.mouse-y / root.cell-h),
                                             floor(self.mouse-x / root.cell-w));
@@ -1177,6 +1183,15 @@ export component TerminalView inherits Rectangle {
                                     if (root.extra-paste-shortcuts-enabled && ev.button == PointerEventButton.middle) {
                                         root.paste-from-clipboard();
                                         ime-input.focus();
+                                    } else if (ev.button == PointerEventButton.left
+                                            && root.mouse-forwarded) {
+                                        // Pair every forwarded press with its release,
+                                        // even if Shift went down mid-drag or the app
+                                        // left mouse mode meanwhile (Rust drops it then).
+                                        root.mouse-forwarded = false;
+                                        root.terminal-mouse(1, 0,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
                                     } else if (ev.button == PointerEventButton.left
                                             && root.mouse-tracked && !ev.modifiers.shift
                                             && root.mouse-press-pending) {
