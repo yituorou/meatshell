@@ -1,5 +1,6 @@
 //! Keyboard input routing from the terminal view to the PTY.
 
+use crate::terminal::mouse_event_code;
 use crate::terminal::ScreenDims as _;
 use super::*;
 
@@ -1561,11 +1562,7 @@ pub(super) fn wire_key_input(
                     let (rows, cols) = screen.dims();
                     if buf.mouse_tracked {
                         let encoding = screen.mouse_protocol_encoding();
-                        let (btn, release) = match kind {
-                            1 => (button as u8, true),  // release
-                            2 => (35, false),           // drag motion with button held
-                            _ => (button as u8, false), // press
-                        };
+                        let (btn, release) = mouse_event_code(kind, button);
                         Some(encode_mouse_event(
                             btn, release, col, row, cols, rows, encoding,
                         ))

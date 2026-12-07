@@ -14,8 +14,8 @@ pub(crate) fn normalize_pasted_newlines(text: &str) -> String {
 ///
 /// `btn` follows the xterm conventions (a vt100 `CellMouseButton`):
 ///   0/1/2 = left / middle / right button press,
-///   32    = motion with no button,
-///   35    = motion with a button held,
+///   32/33/34 = motion with that button held (32 = left drag),
+///   35    = motion with no button held,
 ///   64/65 = wheel up / down.
 /// `release` marks a button-release event (only meaningful for `btn` 0–2):
 /// X10 encodes it as `btn + 3`, SGR keeps the same code but ends the report
@@ -25,6 +25,23 @@ pub(crate) fn normalize_pasted_newlines(text: &str) -> String {
 /// remote draws its UI. `cols`/`rows` are the *screen* dimensions (not the
 /// visible viewport) so the report always points at the same cell the program
 /// rendered.
+/// Map a `terminal-mouse` callback (`kind`, `button`) onto the xterm button
+/// code and release flag used by [`encode_mouse_event`].
+///
+/// `kind`: 0 = press, 1 = release, 2 = drag motion while a button is held.
+/// Motion carries the motion bit (32) *plus* the held button, so a left drag is
+/// 32; 35 would mean "motion with no button held", which apps read as a hover,
+/// leaving dashes in micro's selection and PI's tool-call blocks unclickable
+/// (#615).
+pub(crate) fn mouse_event_code(kind: i32, button: i32) -> (u8, bool) {
+    let b = button.clamp(0, 2) as u8;
+    match kind {
+        1 => (b, true),
+        2 => (32 + b, false),
+        _ => (b, false),
+    }
+}
+
 pub(crate) fn encode_mouse_event(
     btn: u8,
     release: bool,
@@ -564,5 +581,24 @@ mod mouse_encoding_tests {
     fn x10_drag_motion() {
         let bytes = encode_mouse_event(32, false, 2, 2, 80, 24, vt100::MouseProtocolEncoding::Default);
         assert_eq!(bytes, vec![0x1b, b'[', b'M', 32 + 32, 2 + 1 + 32, 2 + 1 + 32]);
+    }
+
+    #[test]
+    fn sgr_left_drag_carries_the_held_button() {
+        // Motion bit + button 0 = 32. Reporting 35 here is what made micro and
+        // PI treat a drag as a hover (#615).
+        let bytes = encode_mouse_event(32, false, 5, 3, 80, 24, vt100::MouseProtocolEncoding::Sgr);
+        assert_eq!(bytes, b"\x1b[<32;6;4M");
+    }
+
+    #[test]
+    fn mouse_event_code_maps_kinds_and_buttons() {
+        assert_eq!(mouse_event_code(0, 0), (0, false)); // left press
+        assert_eq!(mouse_event_code(1, 0), (0, true)); // left release
+        assert_eq!(mouse_event_code(2, 0), (32, false)); // left drag
+        assert_eq!(mouse_event_code(2, 1), (33, false)); // middle drag
+        assert_eq!(mouse_event_code(2, 2), (34, false)); // right drag
+        // Out-of-range buttons clamp instead of wrapping the motion bit.
+        assert_eq!(mouse_event_code(2, 7), (34, false));
     }
 }
