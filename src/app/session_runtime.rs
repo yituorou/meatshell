@@ -45,6 +45,15 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
             return;
         }
     };
+    // Only the active tab feeds the (visible) process window, so only it pays
+    // for the detailed sampler. The session also accepts a later runtime toggle.
+    let process_detail = ctx
+        .weak
+        .upgrade()
+        .map(|window| {
+            window.get_process_window_open() && window.get_active_tab_id().as_str() == tab_id
+        })
+        .unwrap_or(false);
     let (handle, rx) = match session.kind {
         SessionKind::Ssh => spawn_session(
             ctx.runtime.handle(),
@@ -53,6 +62,7 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
             jump.clone(),
             initial_cols,
             initial_rows,
+            process_detail,
         ),
         SessionKind::Serial => crate::terminal::serial::spawn_serial_session(
             ctx.runtime.handle(),

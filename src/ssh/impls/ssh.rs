@@ -1049,6 +1049,7 @@ pub fn spawn_session(
     jump: Vec<Session>,
     initial_cols: u32,
     initial_rows: u32,
+    process_detail: bool,
 ) -> (SessionHandle, UnboundedReceiver<SessionEvent>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (evt_tx, evt_rx) = mpsc::unbounded_channel::<SessionEvent>();
@@ -1062,6 +1063,7 @@ pub fn spawn_session(
             evt_tx_for_task.clone(),
             initial_cols,
             initial_rows,
+            process_detail,
         )
         .await
         {
@@ -2383,6 +2385,7 @@ async fn run_session(
     events: UnboundedSender<SessionEvent>,
     initial_cols: u32,
     initial_rows: u32,
+    initial_process_detail: bool,
 ) -> Result<()> {
     let session_started = std::time::Instant::now();
     let _ = events.send(SessionEvent::Status(format!(
@@ -2627,7 +2630,14 @@ async fn run_session(
     // Process sampling has its own channel. The broader resource command above
     // includes probes such as `df` which can block indefinitely on a stale NFS
     // mount; that must not leave dead PIDs frozen in the process window.
-    const PROC_CMD: &[u8] = b"PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; while :; do echo __ME__; id -un 2>/dev/null; echo __PS__; ps -eo pid,user:32,pcpu,pmem,args --sort=-pcpu 2>/dev/null | head -n 41 | cut -c -200; echo __PSTICK__; sleep 2; done\n";
+    //
+    // The lightweight sampler is the original one: top 40 by CPU, no socket
+    // table. The detailed sampler (used only while the process window is open)
+    // adds `rss` for the MB column, enough rows for name/PID/port search, and a
+    // listening-socket table mapped to PIDs. `ss` is preferred, `netstat` is the
+    // portable fallback on older hosts.
+    const PROC_CMD_LIGHT: &[u8] = b"PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; while :; do echo __ME__; id -un 2>/dev/null; echo __PS__; ps -eo pid,user:32,pcpu,pmem,args --sort=-pcpu 2>/dev/null | head -n 41 | cut -c -200; echo __PSTICK__; sleep 2; done\n";
+    const PROC_CMD_DETAIL: &[u8] = b"PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; while :; do echo __ME__; id -un 2>/dev/null; echo __PS__; ps -eo pid,user:32,pcpu,pmem,rss,args --sort=-pcpu,-rss 2>/dev/null | head -n 161 | cut -c -200; echo __PORTS__; { ss -tulpnH 2>/dev/null || ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null; } | head -n 400; echo __PSTICK__; sleep 2; done\n";
     // GPU sampling is its own channel: `nvidia-smi` can block for seconds while
     // the driver initialises, and that must never delay CPU/memory/network
     // samples. If the host has no NVIDIA tooling the channel exits immediately
@@ -2672,6 +2682,16 @@ async fn run_session(
         .pending()
         .map(|kind| auxiliary_started_at + kind.delay());
     let mut resource_monitoring = true;
+    // Detailed process sampling (extra rows + listening ports) is opt-in and
+    // driven by the process window, which is the only consumer of that data.
+    let mut process_detail = initial_process_detail;
+    let proc_command = |detail: bool| -> &'static [u8] {
+        if detail {
+            PROC_CMD_DETAIL
+        } else {
+            PROC_CMD_LIGHT
+        }
+    };
     let mut first_terminal_output = true;
     for (idx, f) in session.forwards.iter().enumerate() {
         let id = if f.id.is_empty() {
@@ -2769,7 +2789,7 @@ async fn run_session(
                             open_auxiliary_channel(&handle, MON_CMD, "monitor").await
                         }
                         AuxiliaryChannelKind::Processes if resource_monitoring => {
-                            open_auxiliary_channel(&handle, PROC_CMD, "process monitor").await
+                            open_auxiliary_channel(&handle, proc_command(process_detail), "process monitor").await
                         }
                         AuxiliaryChannelKind::Gpu if resource_monitoring => {
                             open_auxiliary_channel(&handle, GPU_CMD, "gpu monitor").await
@@ -2865,7 +2885,7 @@ async fn run_session(
                             }
                             match handle.lock().await.channel_open_session().await {
                                 Ok(processes) => {
-                                    if processes.exec(true, PROC_CMD).await.is_ok() {
+                                    if processes.exec(true, proc_command(process_detail)).await.is_ok() {
                                         proc_channel = Some(processes);
                                     }
                                 }
@@ -2878,6 +2898,32 @@ async fn run_session(
                             prev_cpu = None;
                             prev_net.clear();
                             prev_net_at = std::time::Instant::now();
+                        }
+                    }
+                    Some(SessionCommand::SetProcessDetail(detail)) => {
+                        if detail == process_detail || session.disable_shell_integration {
+                            continue;
+                        }
+                        process_detail = detail;
+                        // The flag alone is enough while monitoring is paused
+                        // or the auxiliary startup has not opened the process
+                        // channel yet (it builds its command from the flag).
+                        if !resource_monitoring || proc_channel.is_none() {
+                            continue;
+                        }
+                        if let Some(processes) = proc_channel.take() {
+                            let _ = processes.close().await;
+                        }
+                        proc_buf.clear();
+                        match handle.lock().await.channel_open_session().await {
+                            Ok(processes) => {
+                                if processes.exec(true, proc_command(process_detail)).await.is_ok() {
+                                    proc_channel = Some(processes);
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!("process sampler switch failed: {error}")
+                            }
                         }
                     }
                     Some(SessionCommand::AddTunnel { id, forward }) => {
@@ -3356,28 +3402,49 @@ async fn run_session(
 }
 
 fn parse_process_block(block: &str) -> (String, Vec<ProcInfo>) {
-    const MAX_PROCESS_ENTRIES: usize = 64;
+    // The sampler streams up to 160 rows; accept more than the old 40-row cap
+    // so name/port searches can reach idle daemons too, while still bounding a
+    // hostile server's output.
+    const MAX_STREAMED_PROCESSES: usize = 200;
     enum Section {
         None,
         User,
         Processes,
+        Ports,
     }
     let mut section = Section::None;
     let mut current_user = String::new();
     let mut procs = Vec::new();
+    let mut ports_by_pid: std::collections::HashMap<u32, Vec<u16>> = std::collections::HashMap::new();
+    let mut port_entries = 0usize;
     for line in block.lines().map(str::trim).filter(|line| !line.is_empty()) {
         match line {
             "__ME__" => section = Section::User,
             "__PS__" => section = Section::Processes,
+            "__PORTS__" => section = Section::Ports,
             _ => match section {
                 Section::User if current_user.is_empty() => current_user = line.to_string(),
-                Section::Processes if procs.len() < MAX_PROCESS_ENTRIES => {
+                Section::Processes if procs.len() < MAX_STREAMED_PROCESSES => {
                     if let Some(process) = parse_ps_line(line) {
                         procs.push(process);
                     }
                 }
+                Section::Ports if port_entries < 400 => {
+                    if let Some((pid, port)) = parse_listen_line(line) {
+                        let ports = ports_by_pid.entry(pid).or_default();
+                        if ports.len() < 16 && !ports.contains(&port) {
+                            ports.push(port);
+                            port_entries += 1;
+                        }
+                    }
+                }
                 _ => {}
             },
+        }
+    }
+    for process in &mut procs {
+        if let Some(ports) = ports_by_pid.remove(&process.pid) {
+            process.ports = ports;
         }
     }
     (current_user, procs)
@@ -3826,17 +3893,29 @@ fn build_system_details(
     }
 }
 
-/// Parse one `ps -eo pid,user,pcpu,pmem,args` line into a [`ProcInfo`]. The
+/// Parse one `ps -eo pid,user,pcpu,pmem,rss,args` line into a [`ProcInfo`]. The
 /// header row (`PID` is not numeric) and any malformed line yield `None`.
-/// `args` (everything past the four fixed columns) keeps internal spacing
-/// collapsed — fine for a display-only command column.
+/// `args` (everything past the fixed columns) keeps internal spacing collapsed
+/// — fine for a display-only command column. Samples from hosts whose `ps`
+/// lacks `rss` still parse: the token after `pmem` is treated as the start of
+/// the command when it is not numeric.
 fn parse_ps_line(line: &str) -> Option<ProcInfo> {
     let mut it = line.split_whitespace();
     let pid: u32 = it.next()?.parse().ok()?;
     let user = it.next()?.to_string();
     let cpu: f32 = it.next()?.parse().ok()?;
     let mem: f32 = it.next()?.parse().ok()?;
-    let command = it.collect::<Vec<_>>().join(" ");
+    let token = it.next()?;
+    let (rss_kib, command) = match token.parse::<u64>() {
+        Ok(rss) => (rss, it.collect::<Vec<_>>().join(" ")),
+        Err(_) => (
+            0,
+            std::iter::once(token)
+                .chain(it)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+    };
     if command.is_empty() {
         return None;
     }
@@ -3845,8 +3924,33 @@ fn parse_ps_line(line: &str) -> Option<ProcInfo> {
         user,
         cpu,
         mem,
+        mem_mb: rss_kib as f32 / 1024.0,
         command,
+        ports: Vec::new(),
     })
+}
+
+/// Parse one listening-socket row from `ss -tulpn(H)` or `netstat -tulpn` into
+/// `(pid, port)`. Both formats put the local address in a different column, so
+/// the parser keys off the `pid=` marker (`ss`) versus the trailing
+/// `pid/program` field (`netstat`). Rows without an owning PID (kernels,
+/// unprivileged sockets) yield `None`.
+fn parse_listen_line(line: &str) -> Option<(u32, u16)> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let (pid, local) = if let Some(idx) = line.find("pid=") {
+        let digits: String = line[idx + "pid=".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        (digits.parse::<u32>().ok()?, *fields.get(4)?)
+    } else {
+        let last = fields.last()?;
+        let (pid, _program) = last.split_once('/')?;
+        (pid.parse::<u32>().ok()?, *fields.get(3)?)
+    };
+    // Strip the address part; IPv4 "0.0.0.0:3306", IPv6 "[::]:22", wildcard "*".
+    let port = local.rsplit(':').next()?.parse::<u16>().ok()?;
+    (port > 0).then_some((pid, port))
 }
 
 /// Parse one `df -kP` data line into `(mount, available_bytes, total_bytes)`.
@@ -5536,13 +5640,46 @@ mod monitor_hardening_tests {
     #[test]
     fn dedicated_process_block_reports_user_and_rows() {
         let (user, procs) = parse_process_block(
-            "__ME__\nalice\n__PS__\nPID USER %CPU %MEM COMMAND\n42 root 3.5 1.2 java -jar demo.jar\n",
+            "__ME__\nalice\n__PS__\nPID USER %CPU %MEM RSS COMMAND\n\
+             42 root 3.5 1.2 204800 java -jar demo.jar\n\
+             __PORTS__\n\
+             tcp LISTEN 0 128 0.0.0.0:3306 0.0.0.0:* users:((\"mysqld\",pid=42,fd=21))\n\
+             tcp LISTEN 0 128 [::]:80 [::]:* users:((\"nginx\",pid=43,fd=6))\n",
         );
         assert_eq!(user, "alice");
         assert_eq!(procs.len(), 1);
         assert_eq!(procs[0].pid, 42);
         assert_eq!(procs[0].user, "root");
         assert_eq!(procs[0].command, "java -jar demo.jar");
+        assert_eq!(procs[0].mem_mb, 200.0);
+        assert_eq!(procs[0].ports, vec![3306]);
+    }
+
+    #[test]
+    fn process_block_tolerates_ps_without_rss_and_netstat_ports() {
+        // Older samples omit the rss column; the command must still be parsed.
+        let (_, procs) = parse_process_block("__PS__\n7 root 0.1 0.2 sleep 30\n");
+        assert_eq!(procs[0].command, "sleep 30");
+        assert_eq!(procs[0].mem_mb, 0.0);
+
+        // netstat puts the PID in the trailing pid/program field.
+        let (_, procs) = parse_process_block(
+            "__PS__\n99 app 0.0 0.0 1024 mysqld\n__PORTS__\n\
+             tcp 0 0 127.0.0.1:6379 0.0.0.0:* LISTEN 99/mysqld\n",
+        );
+        assert_eq!(procs[0].ports, vec![6379]);
+    }
+
+    #[test]
+    fn port_rows_without_an_owner_are_ignored() {
+        assert!(super::parse_listen_line(
+            "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=abc,fd=3))"
+        )
+        .is_none());
+        assert!(super::parse_listen_line(
+            "Proto Recv-Q Send-Q Local Address Foreign Address State PID/Program name"
+        )
+        .is_none());
     }
 }
 

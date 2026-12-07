@@ -698,6 +698,9 @@ export component AppWindow inherits Window {
     // stay here as the live data source shared with that window (#23).
     callback open-processes();
     in-out property <bool> process-window-open: false;
+    // Mirrors ProcWindow's search box so the periodic process refresh keeps
+    // producing the same filtered rows (see sidebar.rs::refresh_process_model).
+    in-out property <string> proc-search;
     in property <bool> proc-available;       // a live remote session is active
     in property <[ProcRow]> proc-list;       // top remote processes by CPU
     callback open-system-info();
