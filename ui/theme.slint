@@ -241,8 +241,13 @@ export global Theme {
         : root.skin-signal
         ? root.skin-root
         : root.skin-aurora
-        ? #060a08.with-alpha(0.62)
-        : @linear-gradient(180deg, #fffefc 0%, #f6f4ef 100%);
+        // Aurora's window base is its own ink at the board's 62%, in whichever
+        // mode is active — a fixed dark wash turned the light theme into a
+        // black window with pale cards on it.
+        ? root.skin-root.with-alpha(0.62)
+        : (root.dark
+            ? @linear-gradient(180deg, #1c1f24 0%, #16181b 100%)
+            : @linear-gradient(180deg, #fffefc 0%, #f6f4ef 100%));
     out property <brush> bg-panel: root.skin-classic
         ? frost(base-bg-panel, root.panel-alpha)
         : root.skin-signal
@@ -251,11 +256,17 @@ export global Theme {
         ? @linear-gradient(180deg,
             skin-panel-top.with-alpha(root.aurora-glass) 0%,
             skin-panel.with-alpha(root.aurora-glass) 100%)
-        : @linear-gradient(180deg, #f9f8f5 0%, #e4e2db 100%);
+        : (root.dark
+            // Liquid Chrome's dark body: aluminium lit from above, same ladder
+            // as skin-panel-top/skin-panel, so cards and the window agree.
+            ? @linear-gradient(180deg, #23272d 0%, #1d2025 100%)
+            : @linear-gradient(180deg, #f9f8f5 0%, #e4e2db 100%));
     out property <brush> bg-panel-alt: root.skin-classic
         ? frost(base-bg-panel-alt, root.panel-alpha)
         : root.skin-aurora
-        ? #ffffff0e
+        // A white veil reads as a step up on ink but disappears on the light
+        // washes, so the inset surface flips its veil with the mode.
+        ? (root.dark ? #ffffff0e : #0000000a)
         : skin-panel-alt;
     out property <brush> bg-elevated: root.skin-classic
         ? frost(base-bg-elevated, root.panel-alpha)
@@ -289,7 +300,7 @@ export global Theme {
     // Styled skins drop the boxed look for a surface + a 2px light beneath the
     // label (see tabs.slint), so the fill here only sets the tint.
     out property <brush> tab-active-bg: root.skin-signal ? skin-panel-alt
-        : root.skin-aurora ? #ffffff12
+        : root.skin-aurora ? (root.dark ? #ffffff12 : #0000000d)
         : root.skin-chrome ? (root.dark ? #2b3138 : #ffffff)
         : (root.immersive-active
             ? root.wp-tint.mix(root.wp-accent, 0.68).with-alpha(min(1.0, root.panel-alpha + 0.10))
