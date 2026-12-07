@@ -87,6 +87,13 @@ pub(super) fn wire_key_input(
     // Indexing `$PATH` means one `read_dir` pass over every entry in it. Do it
     // off the UI thread so the first keystroke in the command bar is not the
     // one that pays for it (#583).
+    //
+    // This is the *only* place allowed to take the blocking scan: every UI path
+    // (the terminal's completion popup and the command-bar dropdown) reads the
+    // index through `command_names_if_ready` and waits for this thread. A
+    // blocking `read_dir` on the Slint thread used to freeze the whole terminal
+    // for as long as a slow `$PATH` entry took, right after a session connected
+    // — reported as the serial line no longer answering Enter (#619).
     std::thread::spawn(command_names);
     {
         let store_rc = store.clone();
@@ -449,8 +456,15 @@ pub(super) fn wire_key_input(
                     let Some(session) = store.borrow().get(&session_id).cloned() else {
                         return;
                     };
-                    // Drop the dead shell/SFTP handles for this tab.
-                    ctx.handles.borrow_mut().remove(tab_id.as_str());
+                    // Drop the dead shell/SFTP handles for this tab. Tell the
+                    // worker to stop instead of only dropping the sender: for a
+                    // serial tab that closes the COM port deterministically
+                    // *before* the replacement is spawned below, so the reopen
+                    // cannot fail with "port busy" and leave every later Enter
+                    // press retrying a reconnect that can never succeed (#619).
+                    if let Some(handle) = ctx.handles.borrow_mut().remove(tab_id.as_str()) {
+                        handle.close();
+                    }
                     if let Some(h) =
                         ctx.sftp_handles.lock().unwrap().remove(tab_id.as_str())
                     {

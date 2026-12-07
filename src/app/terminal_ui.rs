@@ -97,9 +97,14 @@ pub(super) fn dropdown_rows(
     include_commands: bool,
 ) -> Vec<Suggestion> {
     if include_commands {
+        // Never build the `$PATH` index here: this runs on the UI thread while
+        // the user types, and a slow `$PATH` entry (a disconnected mapped drive
+        // on Windows) would block the keystroke for tens of seconds (#619).
+        // History matches still complete; `$PATH` rows join in once the
+        // background warmer has finished.
         suggest(
             store.command_history(),
-            command_names(),
+            command_names_if_ready().unwrap_or(&[]),
             query,
             SUGGEST_LIMIT,
         )

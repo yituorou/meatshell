@@ -36,28 +36,54 @@ pub(super) struct Suggestion {
     pub command: bool,
 }
 
+/// The `$PATH` + builtin index, built once per process (see [`command_names`]).
+static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
 /// Every executable name reachable through `$PATH`, plus the shell builtins.
 ///
 /// Scanning happens once per process: the result is cached in a `OnceLock`, so
-/// the first keystroke that needs it pays the `read_dir` cost and later ones
-/// are a binary search away.
+/// later calls are a binary search away.
+///
+/// **This call blocks** on the first use: it walks every `$PATH` entry with
+/// `read_dir` plus a stat per file. That is acceptable on a background thread
+/// (the app warms the index when a window opens), but nothing on the UI thread
+/// may call it. A `$PATH` entry on a disconnected mapped drive or an
+/// unreachable network share stalls `read_dir` for tens of seconds on Windows,
+/// and the terminal's render flush runs inside the tab's buffer lock — the
+/// whole terminal (and the session pump feeding it) would freeze right after a
+/// session connects, which reads as "the serial line stopped responding"
+/// (#619). UI paths use [`command_names_if_ready`] and wait for the warmer.
 pub(super) fn command_names() -> &'static [String] {
-    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        let mut names: BTreeSet<String> = BTreeSet::new();
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                collect_from_dir(&dir, &mut names);
-                if names.len() >= MAX_INDEX {
-                    break;
-                }
+    NAMES.get_or_init(scan_command_names)
+}
+
+/// The index if the background warmer has already finished, `None` while it is
+/// still being built.
+///
+/// Never blocks and never starts the scan, so it is safe in the render flush,
+/// the in-terminal completion popup and the command-bar dropdown: they simply
+/// leave the `$PATH` rows out (history still completes) until the index is
+/// ready, which is at most the first frames of the process.
+pub(super) fn command_names_if_ready() -> Option<&'static [String]> {
+    NAMES.get().map(Vec::as_slice)
+}
+
+/// The one-time `$PATH` walk behind [`command_names`]. Split out so the
+/// blocking work is obvious and only ever reachable through the warming path.
+fn scan_command_names() -> Vec<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            collect_from_dir(&dir, &mut names);
+            if names.len() >= MAX_INDEX {
+                break;
             }
         }
-        for builtin in BUILTINS {
-            names.insert((*builtin).to_string());
-        }
-        names.into_iter().collect()
-    })
+    }
+    for builtin in BUILTINS {
+        names.insert((*builtin).to_string());
+    }
+    names.into_iter().collect()
 }
 
 #[cfg(unix)]

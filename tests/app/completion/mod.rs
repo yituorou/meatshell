@@ -76,3 +76,42 @@ fn history_matches_are_capped_to_the_newest_rows() {
     let rows = suggest(&history, &[], "c", 2);
     assert_eq!(texts(&rows), ["c3", "c4"]);
 }
+
+#[test]
+fn history_still_completes_before_the_path_index_is_ready() {
+    // #619: the `$PATH` index is built by a background thread, and the UI must
+    // never wait for it (a slow PATH entry on Windows can block `read_dir` for
+    // tens of seconds). Until it is ready the UI passes an empty command table,
+    // so history rows — the other half of OneKey — have to keep working.
+    let history = names(&["cargo check", "ls"]);
+    let rows = suggest(&history, &[], "ca", 8);
+    assert_eq!(texts(&rows), ["cargo check"]);
+    assert!(rows.iter().all(|row| !row.command));
+}
+
+#[test]
+fn the_ui_never_builds_the_path_index_on_its_own_thread() {
+    // Source check: `command_names()` is the blocking scan (read_dir + stat over
+    // every `$PATH` entry). It may only be started by the background warmer in
+    // key_input.rs; the render flush and the command-bar dropdown must read the
+    // index through `command_names_if_ready()` instead, otherwise a slow PATH
+    // entry freezes the terminal right after a session connects (#619).
+    for (path, source) in [
+        ("prompt_hint.rs", include_str!("../../../src/app/prompt_hint.rs")),
+        ("terminal_ui.rs", include_str!("../../../src/app/terminal_ui.rs")),
+    ] {
+        assert!(
+            !source.contains("command_names()"),
+            "{path} must not take the blocking $PATH scan on the UI thread"
+        );
+        assert!(
+            source.contains("command_names_if_ready"),
+            "{path} should read the already-built $PATH index"
+        );
+    }
+    let warmer = include_str!("../../../src/app/key_input.rs");
+    assert!(
+        warmer.contains("std::thread::spawn(command_names)"),
+        "the warmer thread is the only caller allowed to take the blocking scan"
+    );
+}
