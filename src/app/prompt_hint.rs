@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 
-use super::completion::{command_names, rank_commands};
+use super::completion::{command_names_if_ready, rank_commands};
 
 /// Rows the popup shows. The grid is the constraint, not the ranking.
 pub(super) const HINT_LIMIT: usize = 8;
@@ -135,7 +135,13 @@ fn rest_of_line_is_blank(screen: &vt100::Screen, row: u16, col: u16) -> bool {
 
 /// The popup for the live screen, or `None`.
 pub(super) fn hint_for(screen: &vt100::Screen) -> Option<PromptHint> {
-    hint_with(screen, command_names())
+    // UI thread only. Building the `$PATH` index here would block this call —
+    // and the caller holds the tab's buffer lock, so the session pump would
+    // block with it — for as long as a slow `$PATH` entry takes. On Windows a
+    // disconnected network drive in `PATH` stalls that scan for tens of
+    // seconds, freezing the terminal exactly while it is being used (#619).
+    // Until the background warmer finishes there is simply no popup.
+    hint_with(screen, command_names_if_ready()?)
 }
 
 /// `hint_for` against an explicit command table, so tests need no `$PATH`.
@@ -193,6 +199,10 @@ pub(super) fn dismiss(tab: &str, typed: &str) {
 
 /// `hint_for` behind a one-entry memo, for the per-frame render path.
 pub(super) fn hint_for_cached(tab: &str, screen: &vt100::Screen) -> Option<PromptHint> {
+    // No `$PATH` index yet → no popup, and deliberately **no cache entry**: a
+    // cached `None` for this line would outlive the warmer and keep the popup
+    // shut on that very line until the user typed something else.
+    let commands = command_names_if_ready()?;
     let (row, col) = screen.cursor_position();
     let key = if screen.alternate_screen() || col == 0 {
         String::new()
@@ -206,7 +216,7 @@ pub(super) fn hint_for_cached(tab: &str, screen: &vt100::Screen) -> Option<Promp
                 return hint.clone();
             }
         }
-        let hint = hint_for(screen);
+        let hint = hint_with(screen, commands);
         *cache = Some((tab.to_string(), key, hint.clone()));
         hint
     });

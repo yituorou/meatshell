@@ -87,6 +87,13 @@ pub(super) fn wire_key_input(
     // Indexing `$PATH` means one `read_dir` pass over every entry in it. Do it
     // off the UI thread so the first keystroke in the command bar is not the
     // one that pays for it (#583).
+    //
+    // This is the *only* place allowed to take the blocking scan: every UI path
+    // (the terminal's completion popup and the command-bar dropdown) reads the
+    // index through `command_names_if_ready` and waits for this thread. A
+    // blocking `read_dir` on the Slint thread used to freeze the whole terminal
+    // for as long as a slow `$PATH` entry took, right after a session connected
+    // — reported as the serial line no longer answering Enter (#619).
     std::thread::spawn(command_names);
     {
         let store_rc = store.clone();
@@ -449,8 +456,15 @@ pub(super) fn wire_key_input(
                     let Some(session) = store.borrow().get(&session_id).cloned() else {
                         return;
                     };
-                    // Drop the dead shell/SFTP handles for this tab.
-                    ctx.handles.borrow_mut().remove(tab_id.as_str());
+                    // Drop the dead shell/SFTP handles for this tab. Tell the
+                    // worker to stop instead of only dropping the sender: for a
+                    // serial tab that closes the COM port deterministically
+                    // *before* the replacement is spawned below, so the reopen
+                    // cannot fail with "port busy" and leave every later Enter
+                    // press retrying a reconnect that can never succeed (#619).
+                    if let Some(handle) = ctx.handles.borrow_mut().remove(tab_id.as_str()) {
+                        handle.close();
+                    }
                     if let Some(h) =
                         ctx.sftp_handles.lock().unwrap().remove(tab_id.as_str())
                     {
@@ -1545,19 +1559,17 @@ pub(super) fn wire_key_input(
                     let buf = h.lock().unwrap();
                     let screen = buf.parser.screen();
                     let (rows, cols) = screen.dims();
-                    if buf.mouse_tracked {
-                        let encoding = screen.mouse_protocol_encoding();
-                        let (btn, release) = match kind {
-                            1 => (button as u8, true),  // release
-                            2 => (35, false),           // drag motion with button held
-                            _ => (button as u8, false), // press
-                        };
-                        Some(encode_mouse_event(
-                            btn, release, col, row, cols, rows, encoding,
-                        ))
-                    } else {
-                        None
+                    if !buf.mouse_tracked {
+                        return None;
                     }
+                    // A left drag is 32, not 35 (motion without a button),
+                    // and motion only goes out in ?1002 / ?1003 (#615).
+                    let (btn, release) =
+                        mouse_report_code(kind, button, screen.mouse_protocol_mode())?;
+                    let encoding = screen.mouse_protocol_encoding();
+                    Some(encode_mouse_event(
+                        btn, release, col, row, cols, rows, encoding,
+                    ))
                 }) else {
                     return false;
                 };

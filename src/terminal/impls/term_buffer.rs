@@ -1134,7 +1134,14 @@ pub(crate) const OSC52_MAX_BYTES: usize = 4 * 1024 * 1024;
 const OSC_MAX_BYTES: usize = 4096;
 
 fn osc_buffer_limit(pending: &[u8]) -> usize {
-    if pending.starts_with(OSC52_PREFIX) || OSC52_PREFIX.starts_with(pending) {
+    // Only a sequence that is *confirmed* to be an OSC 52 write earns the large
+    // budget. `ESC ]` alone must not: a stray `ESC ]` in a binary serial stream
+    // (or any OSC that never terminates) is withheld from the screen while it is
+    // buffered, so 4 MiB would look like minutes of a dead terminal on a
+    // 115200-baud line — 0.8.5's 4 KiB cap recovered in well under a second
+    // (#619). A real OSC 52 write confirms its `ESC ] 52 ;` prefix within the
+    // first five bytes, so a payload split across reads still gets the budget.
+    if pending.starts_with(OSC52_PREFIX) {
         OSC52_MAX_BYTES
     } else {
         OSC_MAX_BYTES
@@ -1188,8 +1195,14 @@ mod osc52_tests {
     #[test]
     fn only_osc52_gets_the_large_buffer() {
         assert_eq!(osc_buffer_limit(b"\x1b]52;c;AAAA"), OSC52_MAX_BYTES);
-        assert_eq!(osc_buffer_limit(b"\x1b]5"), OSC52_MAX_BYTES, "still could be 52");
+        assert_eq!(osc_buffer_limit(b"\x1b]52;"), OSC52_MAX_BYTES);
         assert_eq!(osc_buffer_limit(b"\x1b]0;title"), OSC_MAX_BYTES);
         assert_eq!(osc_buffer_limit(b"\x1b]8;;http"), OSC_MAX_BYTES);
+        // An OSC that could still turn out to be OSC 52 gets no large budget:
+        // if it never terminates, everything buffered here is missing from the
+        // screen, so 4 MiB would look like a dead terminal on a serial line
+        // (#619). The confirmed prefix still earns the budget within five bytes.
+        assert_eq!(osc_buffer_limit(b"\x1b]5"), OSC_MAX_BYTES);
+        assert_eq!(osc_buffer_limit(b"\x1b]"), OSC_MAX_BYTES);
     }
 }
