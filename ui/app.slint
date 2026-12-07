@@ -1760,11 +1760,13 @@ export component AppWindow inherits Window {
                 ? @linear-gradient(150deg, #f5a95c20 0%, #5fd0a018 46%, #e05c8c20 100%)
                 : @linear-gradient(150deg, #dd9a421c 0%, #7fae9318 46%, #c47a971c 100%);
         }
-        // .aur .glow: a 1px light along the frame plus a faint inner bloom.
+        // .aur .glow: a 1px light along the frame plus a faint inner bloom. On
+        // the light washes a white rule vanishes, so it becomes a dark one —
+        // still a frame edge, just the one that reads on that background.
         Rectangle {
             x: 0; y: 0;
             width: parent.width; height: 1px;
-            background: Theme.dark ? #ffffff29 : #ffffff;
+            background: Theme.dark ? #ffffff29 : #00000012;
         }
         Rectangle {
             x: 0; y: 0;
@@ -6190,10 +6192,50 @@ export component AppWindow inherits Window {
         x: 0; y: 0;
         width: parent.width;
         height: parent.height;
-        background: Theme.dark
-            ? @linear-gradient(104deg,
-                #ffffff00 24%, #ffffff10 40%, #00000026 48%, #ffffff0d 56%, #ffffff00 66%)
-            : @linear-gradient(104deg,
-                #ffffff00 24%, #ffffff8c 41%, #0000000b 48%, #ffffff59 55%, #ffffff00 66%);
+        background: transparent;
+
+        // Liquid motion. The board's sheet is one fixed 104° reflection, but a
+        // material called "liquid" that never moves reads as flat paint, so that
+        // same reflection slides: the gradient is painted on a plate wider than
+        // the window and the plate drifts 480px left↔right over ~16s. Moving the
+        // plate (not a separate band) is what keeps the diagonal shadow itself
+        // moving, which is the effect asked for — a second, vertical streak
+        // read as an unrelated strip of light.
+        //
+        // Cost control: a per-vsync `animate` would repaint the whole window 60
+        // times a second, which is exactly the software renderer redline the
+        // board forbids. The sweep therefore steps at 160ms (~6 fps) and stops
+        // the moment the window loses focus (#499) — and the sheet is only
+        // drawn while this skin is active, never in full-screen terminals.
+        property <float> drift: 0.5;
+        property <int> drift-dir: 1;
+        Rectangle {
+            // The plate overhangs the window by the full drift distance on the
+            // left, so the window is covered at both ends of the sweep.
+            x: -480px + drift * 480px;
+            y: 0;
+            width: parent.width + 480px;
+            height: parent.height;
+            background: Theme.dark
+                ? @linear-gradient(104deg,
+                    #ffffff00 24%, #ffffff10 40%, #00000026 48%, #ffffff0d 56%, #ffffff00 66%)
+                : @linear-gradient(104deg,
+                    #ffffff00 24%, #ffffff8c 41%, #0000000b 48%, #ffffff59 55%, #ffffff00 66%);
+        }
+        Timer {
+            interval: 160ms;
+            running: Theme.window-focused;
+            triggered => {
+                drift += 0.02 * drift-dir;
+                if (drift >= 1.0) {
+                    drift = 1.0;
+                    drift-dir = -1;
+                }
+                if (drift <= 0.0) {
+                    drift = 0.0;
+                    drift-dir = 1;
+                }
+            }
+        }
     }
 }
