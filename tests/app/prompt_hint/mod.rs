@@ -144,3 +144,30 @@ fn powerlevel10k_style_prompt_is_recognised() {
     assert_eq!(hint.suffix(0).as_deref(), Some("ar"));
     assert_eq!(hint.row, 1, "the hint belongs to the input line, not the header");
 }
+
+#[test]
+fn the_render_path_never_builds_the_path_index() {
+    // #619: `hint_for` / `hint_for_cached` run inside the terminal's render
+    // flush, which holds the tab's buffer lock — so they must never take the
+    // blocking `$PATH` scan (a slow PATH entry can stall it for tens of
+    // seconds on Windows, freezing the terminal and its session pump with it).
+    // Until the background warmer finishes there is no popup.
+    //
+    // Nothing in this test binary warms the index, so this pins the "not ready"
+    // arm. If another test ever builds it, that arm no longer exists in the
+    // process and the check is skipped instead of being made order-dependent.
+    if command_names_if_ready().is_some() {
+        return;
+    }
+    let parser = parser("user@host:~$ cle");
+    assert!(
+        hint_for(parser.screen()).is_none(),
+        "the popup must wait for the warmed index, never build it"
+    );
+    assert!(
+        hint_for_cached("t1", parser.screen()).is_none(),
+        "the render flush must not build the index either"
+    );
+    // Sanity: the very same screen does complete once an index exists.
+    assert!(hint_with(parser.screen(), &commands()).is_some());
+}
