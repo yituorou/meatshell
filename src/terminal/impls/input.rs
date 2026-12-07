@@ -12,36 +12,19 @@ pub(crate) fn normalize_pasted_newlines(text: &str) -> String {
 /// application requested (X10 / SGR) — so btop, htop, mc and other mouse-aware
 /// TUI apps get click/drag/wheel events (see #terminal-mouse).
 ///
-/// `btn` follows the xterm conventions (a vt100 `CellMouseButton`):
-///   0/1/2 = left / middle / right button press,
-///   32/33/34 = motion with that button held (32 = left drag),
-///   35    = motion with no button held,
-///   64/65 = wheel up / down.
+/// `btn` follows the xterm conventions (see [`mouse_report_code`]):
+///   0/1/2    = left / middle / right button press,
+///   32/33/34 = motion with left / middle / right held (button + 32),
+///   35       = motion with no button held (any-event mode only),
+///   64/65    = wheel up / down.
 /// `release` marks a button-release event (only meaningful for `btn` 0–2):
-/// X10 encodes it as `btn + 3`, SGR keeps the same code but ends the report
-/// with a lowercase `m`.
+/// X10 cannot say which button was released and always reports `3`, SGR keeps
+/// the button code and ends the report with a lowercase `m`.
 ///
 /// Coordinates are 1-based grid cells clamped to the screen, matching how the
 /// remote draws its UI. `cols`/`rows` are the *screen* dimensions (not the
 /// visible viewport) so the report always points at the same cell the program
 /// rendered.
-/// Map a `terminal-mouse` callback (`kind`, `button`) onto the xterm button
-/// code and release flag used by [`encode_mouse_event`].
-///
-/// `kind`: 0 = press, 1 = release, 2 = drag motion while a button is held.
-/// Motion carries the motion bit (32) *plus* the held button, so a left drag is
-/// 32; 35 would mean "motion with no button held", which apps read as a hover,
-/// leaving dashes in micro's selection and PI's tool-call blocks unclickable
-/// (#615).
-pub(crate) fn mouse_event_code(kind: i32, button: i32) -> (u8, bool) {
-    let b = button.clamp(0, 2) as u8;
-    match kind {
-        1 => (b, true),
-        2 => (32 + b, false),
-        _ => (b, false),
-    }
-}
-
 pub(crate) fn encode_mouse_event(
     btn: u8,
     release: bool,
@@ -59,9 +42,38 @@ pub(crate) fn encode_mouse_event(
             format!("\x1b[<{btn};{c};{r}{}", final_byte as char).into_bytes()
         }
         _ => {
-            let cb = btn as u16 + if release { 3 } else { 0 } + 32;
+            let code = if release { 3 } else { btn as u16 };
+            let cb = code + 32;
             vec![0x1b, b'[', b'M', cb as u8, (c + 32) as u8, (r + 32) as u8]
         }
+    }
+}
+
+/// The xterm button code for one pointer event from the terminal view, or
+/// `None` when the tracking mode the remote asked for does not report it.
+///
+/// `kind`: 0 = press, 1 = release, 2 = motion while a button is held.
+/// `button`: 0 = left, 1 = middle, 2 = right.
+///
+/// Motion with a button held is `button + 32` — a left drag is `32`. `35` is
+/// motion with *no* button and must never be sent for a drag: micro, Pi and
+/// other TUIs read it as hover and drop the drag (#615). Motion is only
+/// reported in button-event (`?1002`) and any-event (`?1003`) modes, and
+/// X10 compatibility mode (`?9`) reports presses only.
+pub(crate) fn mouse_report_code(
+    kind: i32,
+    button: i32,
+    mode: vt100::MouseProtocolMode,
+) -> Option<(u8, bool)> {
+    use vt100::MouseProtocolMode as Mode;
+    let button = button.clamp(0, 2) as u8;
+    match (kind, mode) {
+        (_, Mode::None) => None,
+        (0, _) => Some((button, false)),
+        (1, Mode::Press) => None,
+        (1, _) => Some((button, true)),
+        (2, Mode::ButtonMotion | Mode::AnyMotion) => Some((button + 32, false)),
+        _ => None,
     }
 }
 
@@ -584,21 +596,40 @@ mod mouse_encoding_tests {
     }
 
     #[test]
-    fn sgr_left_drag_carries_the_held_button() {
-        // Motion bit + button 0 = 32. Reporting 35 here is what made micro and
-        // PI treat a drag as a hover (#615).
-        let bytes = encode_mouse_event(32, false, 5, 3, 80, 24, vt100::MouseProtocolEncoding::Sgr);
-        assert_eq!(bytes, b"\x1b[<32;6;4M");
+    fn x10_release_is_always_code_3() {
+        // X10 has no way to say which button went up.
+        let bytes = encode_mouse_event(2, true, 0, 0, 80, 24, vt100::MouseProtocolEncoding::Default);
+        assert_eq!(bytes, vec![0x1b, b'[', b'M', 3 + 32, 33, 33]);
     }
 
     #[test]
-    fn mouse_event_code_maps_kinds_and_buttons() {
-        assert_eq!(mouse_event_code(0, 0), (0, false)); // left press
-        assert_eq!(mouse_event_code(1, 0), (0, true)); // left release
-        assert_eq!(mouse_event_code(2, 0), (32, false)); // left drag
-        assert_eq!(mouse_event_code(2, 1), (33, false)); // middle drag
-        assert_eq!(mouse_event_code(2, 2), (34, false)); // right drag
-        // Out-of-range buttons clamp instead of wrapping the motion bit.
-        assert_eq!(mouse_event_code(2, 7), (34, false));
+    fn left_drag_reports_32_not_35() {
+        // #615: `printf '\e[?1000h\e[?1002h\e[?1006h'` then a left drag.
+        use vt100::MouseProtocolMode as Mode;
+        assert_eq!(mouse_report_code(0, 0, Mode::ButtonMotion), Some((0, false)));
+        let (btn, release) = mouse_report_code(2, 0, Mode::ButtonMotion).unwrap();
+        assert_eq!((btn, release), (32, false));
+        let bytes = encode_mouse_event(btn, release, 5, 37, 80, 40, vt100::MouseProtocolEncoding::Sgr);
+        assert_eq!(bytes, b"\x1b[<32;6;38M");
+        assert_eq!(mouse_report_code(2, 2, Mode::AnyMotion), Some((34, false)));
+    }
+
+    #[test]
+    fn sgr_release_after_drag_uses_lowercase_m() {
+        use vt100::MouseProtocolMode as Mode;
+        let (btn, release) = mouse_report_code(1, 0, Mode::ButtonMotion).unwrap();
+        let bytes = encode_mouse_event(btn, release, 33, 37, 80, 40, vt100::MouseProtocolEncoding::Sgr);
+        assert_eq!(bytes, b"\x1b[<0;34;38m");
+    }
+
+    #[test]
+    fn modes_without_motion_drop_drag_events() {
+        use vt100::MouseProtocolMode as Mode;
+        // ?1000 reports press and release but no motion; ?9 presses only.
+        assert_eq!(mouse_report_code(2, 0, Mode::PressRelease), None);
+        assert_eq!(mouse_report_code(1, 0, Mode::PressRelease), Some((0, true)));
+        assert_eq!(mouse_report_code(1, 0, Mode::Press), None);
+        assert_eq!(mouse_report_code(2, 0, Mode::Press), None);
+        assert_eq!(mouse_report_code(0, 0, Mode::None), None);
     }
 }

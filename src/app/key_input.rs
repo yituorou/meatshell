@@ -1,6 +1,5 @@
 //! Keyboard input routing from the terminal view to the PTY.
 
-use crate::terminal::mouse_event_code;
 use crate::terminal::ScreenDims as _;
 use super::*;
 
@@ -1560,15 +1559,17 @@ pub(super) fn wire_key_input(
                     let buf = h.lock().unwrap();
                     let screen = buf.parser.screen();
                     let (rows, cols) = screen.dims();
-                    if buf.mouse_tracked {
-                        let encoding = screen.mouse_protocol_encoding();
-                        let (btn, release) = mouse_event_code(kind, button);
-                        Some(encode_mouse_event(
-                            btn, release, col, row, cols, rows, encoding,
-                        ))
-                    } else {
-                        None
+                    if !buf.mouse_tracked {
+                        return None;
                     }
+                    // A left drag is 32, not 35 (motion without a button),
+                    // and motion only goes out in ?1002 / ?1003 (#615).
+                    let (btn, release) =
+                        mouse_report_code(kind, button, screen.mouse_protocol_mode())?;
+                    let encoding = screen.mouse_protocol_encoding();
+                    Some(encode_mouse_event(
+                        btn, release, col, row, cols, rows, encoding,
+                    ))
                 }) else {
                     return false;
                 };

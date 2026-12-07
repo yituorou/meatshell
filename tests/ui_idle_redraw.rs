@@ -50,3 +50,32 @@ fn transfers_pulse_only_ticks_while_breathing() {
     assert!(layer.contains("animation-tick()"));
     assert!(!layer.contains("animate opacity"));
 }
+
+/// Liquid Chrome slides its diagonal reflection. That is a full-window fill, so
+/// it must stay a slow, focus-gated timer: a stepping sweep (no per-vsync
+/// `animate`, which would repaint the whole window every frame) that stops when
+/// the window is not focused, like the Signal Room strip.
+#[test]
+fn chrome_sheen_steps_only_while_focused() {
+    let source = include_str!("../ui/app.slint");
+    let start = source
+        .find("if Theme.skin-chrome && !root.term-fullscreen")
+        .expect("chrome sheen block");
+    let block = &source[start..start + source[start..].find("\n    }").unwrap()];
+    assert!(
+        block.contains("running: Theme.window-focused"),
+        "the chrome sheen timer must pause when the window loses focus (#499)"
+    );
+    assert!(
+        !block.contains("animate "),
+        "the chrome sheen must step at the timer's rate instead of animating every frame"
+    );
+    assert!(
+        block.contains("interval: 160ms"),
+        "the chrome sheen must stay a slow sweep, not a per-frame repaint"
+    );
+    assert!(
+        block.contains("drift * 480px"),
+        "the whole diagonal sheet drifts; a fixed gradient would not move"
+    );
+}

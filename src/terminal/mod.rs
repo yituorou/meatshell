@@ -45,7 +45,7 @@ pub(crate) use input::normalize_pasted_newlines;
 pub(crate) use input::{
     bare_ctrl_marker_workaround_enabled, clear_pending_paste,
     encode_command_bar_input, encode_mouse_event, encode_pasted_text, is_back_tab,
-    is_terminal_interrupt, key_to_pty_bytes, mouse_event_code, BACK_TAB_BYTES, paste_requires_large_review, should_drop_bare_ctrl_marker,
+    is_terminal_interrupt, key_to_pty_bytes, mouse_report_code, BACK_TAB_BYTES, paste_requires_large_review, should_drop_bare_ctrl_marker,
     store_pending_paste, take_pending_paste, terminal_uses_bracketed_paste, PendingPaste,
 };
 pub(crate) use charset::CharsetTracker;

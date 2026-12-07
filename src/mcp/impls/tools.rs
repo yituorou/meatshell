@@ -69,7 +69,7 @@ fn base_definitions() -> Value {
         },
         {
             "name": "run_command",
-            "description": "Execute one non-interactive command on a saved SSH session. Requires the MCP saved-credentials and arbitrary-command permissions. Input is closed after `stdin`, so a prompt (for example a package manager's Y/n) reads the supplied answer or end of input instead of hanging. `sudo` / `run_as` additionally require the MCP sudo permission; the session's saved password is piped to sudo on stdin and never appears in the command line or the result. Exit status 125 means `cwd` could not be entered; 126 means sudo rejected the saved password. Every call is recorded in MeatShell's audit log (see list_audit_log).",
+            "description": "Execute one non-interactive command on a saved SSH session. Requires the MCP saved-credentials and arbitrary-command permissions. Input is closed after `stdin`, so a prompt (for example a package manager's Y/n) reads the supplied answer or end of input instead of hanging. `sudo` / `run_as` additionally require the MCP sudo permission; the session's saved password is piped to sudo on stdin and never appears in the command line or the result. Exit status 125 means `cwd` could not be entered; 126 means sudo rejected the saved password (sudo's own message follows on stderr); 127 with `sudo executable not found on remote host` means the host has no sudo. Every call is recorded in MeatShell's audit log (see list_audit_log).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

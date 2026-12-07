@@ -15,6 +15,14 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 pub(crate) const EXIT_CWD_FAILED: u32 = 125;
 /// Exit status when sudo rejects the saved password.
 pub(crate) const EXIT_SUDO_AUTH_FAILED: u32 = 126;
+/// Exit status when the remote host has no `sudo` on `PATH` (#617). Same as
+/// a shell's "command not found", and the stderr line says which command.
+pub(crate) const EXIT_SUDO_MISSING: u32 = 127;
+
+/// Stderr line for a host without sudo. Kept apart from the auth failure so a
+/// caller never concludes the saved password is wrong (#617).
+pub(crate) const SUDO_MISSING_MESSAGE: &str =
+    "meatshell: sudo executable not found on remote host";
 
 /// Largest `stdin` payload accepted from a caller.
 pub(crate) const MAX_STDIN_BYTES: usize = 64 * 1024;
@@ -108,8 +116,15 @@ pub(crate) fn script(command: &str, context: &CommandContext<'_>) -> String {
         sh_quote(elevation.user),
         sh_quote(&body)
     );
+    // Minimal images (Debian containers, root-only hosts) often ship without
+    // sudo. Without this check the password path below reported that as a
+    // rejected password (#617).
+    let preflight = format!(
+        "command -v sudo >/dev/null 2>&1 || {{ echo {} >&2; exit {EXIT_SUDO_MISSING}; }}\n",
+        sh_quote(SUDO_MISSING_MESSAGE)
+    );
     if !elevation.with_password {
-        return format!("exec {sudo}\n");
+        return format!("{preflight}exec {sudo}\n");
     }
     // The first stdin line is the password. `read` and `printf` are shell
     // builtins, so it never appears in an argument list; `sudo -v` caches the
@@ -118,13 +133,22 @@ pub(crate) fn script(command: &str, context: &CommandContext<'_>) -> String {
     //
     // No `exec` here: without a terminal, sudo keys its cached credential to
     // the parent process, so both sudo calls must be children of this shell.
+    //
+    // sudo's own message is kept and passed on after ours: "incorrect
+    // password", "may not run sudo on host" and a broken sudoers file all fail
+    // `sudo -v`, and only sudo can say which one it was (#617).
     let run = format!("{sudo}\nexit $?\n");
     format!(
-        "IFS= read -r __ms_pw || exit {code}\n\
-         printf '%s\\n' \"$__ms_pw\" | sudo -S -p '' -v 2>/dev/null\n\
+        "{preflight}\
+         IFS= read -r __ms_pw || exit {code}\n\
+         __ms_err=$(printf '%s\\n' \"$__ms_pw\" | sudo -S -p '' -v 2>&1 >/dev/null)\n\
          __ms_rc=$?\n\
          unset __ms_pw\n\
-         if [ \"$__ms_rc\" -ne 0 ]; then echo 'meatshell: sudo authentication failed' >&2; exit {code}; fi\n\
+         if [ \"$__ms_rc\" -ne 0 ]; then\n\
+         echo 'meatshell: sudo authentication failed' >&2\n\
+         [ -n \"$__ms_err\" ] && printf '%s\\n' \"$__ms_err\" >&2\n\
+         exit {code}\n\
+         fi\n\
          {run}",
         code = EXIT_SUDO_AUTH_FAILED,
     )
@@ -207,8 +231,10 @@ mod tests {
             }),
         };
         let script = script("systemctl restart nginx", &context);
-        assert!(script.starts_with("IFS= read -r __ms_pw || exit 126\n"));
-        assert!(script.contains("| sudo -S -p '' -v"));
+        // sudo's presence is checked before the password is read (#617).
+        assert!(script.starts_with("command -v sudo >/dev/null 2>&1 || "));
+        assert!(script.contains("\nIFS= read -r __ms_pw || exit 126\n"));
+        assert!(script.contains("| sudo -S -p '' -v 2>&1 >/dev/null)"));
         assert!(script.contains("unset __ms_pw"));
         // Same parent as `sudo -v`, so the cached credential applies.
         assert!(script.contains("\nsudo -n -u 'root' -- /bin/sh -c "));
@@ -228,12 +254,39 @@ mod tests {
             ..CommandContext::default()
         };
         let script = script("psql -c 'select 1'", &context);
-        assert!(script.starts_with("exec sudo -n -u 'postgres' -- /bin/sh -c "));
+        assert!(script.contains("\nexec sudo -n -u 'postgres' -- /bin/sh -c "));
         assert!(!script.contains("read -r"));
         // The caller's shell runs the command, not the account's (often
         // nologin): it is passed in as $1.
         assert!(script.contains("exec \"$1\" -c "));
         assert!(script.ends_with(" meatshell \"${SHELL:-/bin/sh}\"\n"));
+    }
+
+    #[test]
+    fn missing_sudo_is_not_reported_as_a_wrong_password() {
+        // #617: a Debian host without sudo, run_as=nobody, saved password.
+        for with_password in [true, false] {
+            let context = CommandContext {
+                elevation: Some(Elevation {
+                    user: "nobody",
+                    with_password,
+                }),
+                ..CommandContext::default()
+            };
+            let script = script("id", &context);
+            let first = script.lines().next().unwrap();
+            assert_eq!(
+                first,
+                "command -v sudo >/dev/null 2>&1 || { echo \
+                 'meatshell: sudo executable not found on remote host' >&2; exit 127; }"
+            );
+        }
+        // Commands without elevation never probe for sudo.
+        let plain = CommandContext {
+            cwd: Some("/tmp"),
+            ..CommandContext::default()
+        };
+        assert!(!script("id", &plain).contains("command -v sudo"));
     }
 
     #[test]
