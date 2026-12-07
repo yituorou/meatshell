@@ -1584,6 +1584,12 @@ export component AppWindow inherits Window {
     callback sftp-delete-selected(string /* tab-id */);               // (#100)
     callback sftp-copy-to-target(string /* tab-id */, string /* remote-path */, string /* target-tab-id */);
     callback sftp-copy-selected-to-target(string /* tab-id */, string /* target-tab-id */);
+    // Remote → remote inside one session (#611): drag onto a folder moves, the
+    // Copy/Paste pair copies within the same connection.
+    callback sftp-move-into(string /* tab-id */, string /* remote-path */, string /* remote-dir */);
+    callback sftp-move-selected-into(string /* tab-id */, string /* remote-dir */);
+    callback sftp-copy-remote(string /* tab-id */, string /* remote-path */);
+    callback sftp-copy-remote-selected(string /* tab-id */);
     callback sftp-view(string /* tab-id */, string /* path */);
     callback sftp-edit(string /* tab-id */, string /* path */);
     callback sftp-open-external(string /* tab-id */, string /* path */);
@@ -2867,6 +2873,10 @@ export component AppWindow inherits Window {
                         sftp-download-selected() => { root.sftp-download-selected(term.id); }
                         sftp-copy-to-target(path, target) => { root.sftp-copy-to-target(term.id, path, target); }
                         sftp-copy-selected-to-target(target) => { root.sftp-copy-selected-to-target(term.id, target); }
+                        sftp-move-into(path, dir) => { root.sftp-move-into(term.id, path, dir); }
+                        sftp-move-selected-into(dir) => { root.sftp-move-selected-into(term.id, dir); }
+                        sftp-copy-remote(path) => { root.sftp-copy-remote(term.id, path); }
+                        sftp-copy-remote-selected() => { root.sftp-copy-remote-selected(term.id); }
                         // Confirm before deleting the checked entries (#100), reusing
                         // the delete-confirm dialog in batch mode.
                         sftp-delete-selected() => {

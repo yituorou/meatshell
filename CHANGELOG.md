@@ -5,6 +5,8 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **服务器端文件可以拖到文件夹里移动、也可以复制粘贴了（#611）。** 之前只能在本地与远端之间拖拽，远端内部搬文件得靠"重命名"手打路径。现在把远端行拖到同列表里的文件夹行上就是移动（目标文件夹会高亮；勾选多行则整批移动，目标已存在同名项时拒绝覆盖而不是赌服务器行为）；右键菜单新增"复制"，把它放到应用的远端剪贴板里，"粘贴"就写进当前目录或右键的文件夹（同会话就地复制，跨会话仍走原有的跨会话复制），同名时自动变成 `a (1).txt` 而不是覆盖。快捷键为 ⌘/Ctrl+C、⌘/Ctrl+V；粘贴优先用远端剪贴板，但在文件管理器中重新复制过本地文件后（OS 剪贴板内容变了）自动回落到本地上传，保持 #508 的行为。
+- **Server-side files can be moved by dragging and copied by paste (#611).** Dragging used to work only between the local and the remote side; moving something inside the server meant retyping a path in Rename. A remote row dragged onto a folder row of the same list now moves there — the target folder lights up, a checked set travels as one batch, and a name already taken at the destination is refused instead of betting on what the server's `rename` does. The context menu gained Copy, which stashes the entries in the app's remote clipboard; Paste then writes them into the current folder or the right-clicked one (same session copies in place, another tab still uses the existing cross-session copy), duplicating to `a (1).txt` on a name clash rather than overwriting. Shortcuts are ⌘/Ctrl+C and ⌘/Ctrl+V; Paste prefers the remote clipboard but falls back to the local upload (#508) once the OS clipboard has changed, so copying files in Finder still works.
 
 ## [0.8.7] - 2026-12-07
 
