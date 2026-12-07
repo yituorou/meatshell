@@ -84,7 +84,13 @@ $version = $Tag.Substring(1)
 $cargoTomlPath = Join-Path $repoRoot "Cargo.toml"
 $cargoLockPath = Join-Path $repoRoot "Cargo.lock"
 
-$cargoToml = Get-Content -LiteralPath $cargoTomlPath -Raw
+# Read as UTF-8 explicitly: Windows PowerShell 5 decodes with the ANSI code
+# page by default (GBK on Chinese Windows), and the UTF-8 write below would
+# then turn every non-ASCII comment in Cargo.toml into mojibake.
+$cargoToml = [System.IO.File]::ReadAllText(
+    (Resolve-Path -LiteralPath $cargoTomlPath).Path,
+    (New-Object System.Text.UTF8Encoding($false))
+)
 $newCargoToml = [regex]::Replace(
     $cargoToml,
     '(?ms)^(\[package\]\s+.*?^version\s*=\s*")[^"]+(")',
@@ -95,7 +101,10 @@ if ($newCargoToml -eq $cargoToml) {
     throw "Could not update [package].version in Cargo.toml."
 }
 
-$cargoLock = Get-Content -LiteralPath $cargoLockPath -Raw
+$cargoLock = [System.IO.File]::ReadAllText(
+    (Resolve-Path -LiteralPath $cargoLockPath).Path,
+    (New-Object System.Text.UTF8Encoding($false))
+)
 $newCargoLock = [regex]::Replace(
     $cargoLock,
     '(?ms)^(name\s*=\s*"meatshell"\s*)(\r?\n)(version\s*=\s*")[^"]+(")',
