@@ -86,6 +86,37 @@ pub(crate) struct Frame {
     pub(crate) seq: u64,
 }
 
+/// Who draws the pointer, and with what.
+///
+/// RDP leaves the pointer to the client: the far side either sends a bitmap to
+/// draw at the mouse position, or says "use your own default pointer"
+/// (`TS_PTRMSGTYPE_SYSTEM` / `SYSPTR_DEFAULT`) — which is what a Windows server
+/// sends for the standard arrow.
+///
+/// The tab draws it itself, at the position the mouse actually has. The other
+/// reading — let IronRDP paint the pointer into the frame and show that frame —
+/// only moves the pointer when the desktop repaints, and paints nothing at all
+/// in the default-pointer case, which left the arrow frozen or missing (#625).
+pub(crate) enum Pointer {
+    /// The far side hid the pointer: draw nothing.
+    Hidden,
+    /// The far side asked for the client's own pointer.
+    System,
+    /// A bitmap to draw at the mouse position, anchored at its hotspot.
+    Bitmap(PointerBitmap),
+}
+
+/// The far side's pointer, decoded to RGBA by IronRDP.
+pub(crate) struct PointerBitmap {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    /// Where the arrow's tip is, from the bitmap's top-left corner.
+    pub(crate) hotspot_x: u16,
+    pub(crate) hotspot_y: u16,
+    /// `width * height` pixels, four bytes each, alpha not premultiplied.
+    pub(crate) pixels: Vec<u8>,
+}
+
 /// What the worker reports back to the window.
 pub(crate) enum Event {
     /// The session is up: the desktop size is known and frames will follow.
@@ -95,6 +126,8 @@ pub(crate) enum Event {
     Resized { width: u16, height: u16 },
     /// A new frame is in the shared buffer.
     Frame,
+    /// Which pointer the tab should draw from now on.
+    Pointer(Pointer),
     /// The far side ended the session on its own: it logged off, or the desktop
     /// was closed. This is not a failure — nothing went wrong on the wire — but
     /// the tab still has to stop showing a desktop that no longer exists.
@@ -486,7 +519,11 @@ fn session_loop(
                     }
                 }
                 ActiveStageOutput::Terminate(_) => terminated = true,
-                _ => {}
+                other => {
+                    if let Some(pointer) = pointer_change(other) {
+                        on_event(Event::Pointer(pointer));
+                    }
+                }
             }
         }
         if copy_damage(&mut stage, &image, frame) && pending.is_none() {
@@ -725,6 +762,26 @@ fn encode(input: Input, stage: &mut ActiveStage, image: &mut DecodedImage) -> Ve
     }
 }
 
+/// Which pointer an output asks for, if it says anything about the pointer.
+///
+/// `PointerDefault` is the far side saying "show your own pointer", and
+/// `PointerHidden` that it is out of sight. A `PointerBitmap` is the shape the
+/// tab has to draw, which is where the hotspot and the pixels come from.
+fn pointer_change(output: &ActiveStageOutput) -> Option<Pointer> {
+    match output {
+        ActiveStageOutput::PointerDefault => Some(Pointer::System),
+        ActiveStageOutput::PointerHidden => Some(Pointer::Hidden),
+        ActiveStageOutput::PointerBitmap(pointer) => Some(Pointer::Bitmap(PointerBitmap {
+            width: pointer.width,
+            height: pointer.height,
+            hotspot_x: pointer.hotspot_x,
+            hotspot_y: pointer.hotspot_y,
+            pixels: pointer.bitmap_data.clone(),
+        })),
+        _ => None,
+    }
+}
+
 fn write_frames(outputs: Vec<ActiveStageOutput>, framed: &mut Upgraded, meter: &Meter) -> Result<(), String> {
     for output in outputs {
         if let ActiveStageOutput::ResponseFrame(frame) = output {
@@ -839,7 +896,12 @@ fn connector_config(config: &Config) -> ironrdp_connector::Config {
         // slow link.
         compression_type: None::<CompressionType>,
         enable_server_pointer: true,
-        pointer_software_rendering: true,
+        // The tab draws the pointer, so IronRDP must not paint it into the
+        // frame: a composited pointer can only move when the desktop repaints,
+        // which is what made the arrow crawl and, for the standard one, vanish
+        // altogether (#625). Accelerated mode hands the bitmap over instead —
+        // straight alpha, which is what the renderer wants.
+        pointer_software_rendering: false,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: false,
     }
@@ -1232,5 +1294,43 @@ mod tests {
         publish_if_due(&on_event, &mut pending, &mut last_push, &meter, false);
         assert_eq!(pushes.get(), 1, "an endless stream stalled the picture");
         assert!(pending.is_none());
+    }
+
+    /// Every pointer message the far side can send has to reach the tab, or the
+    /// desktop ends up with no pointer at all — which is what a Windows server
+    /// leaves behind, because it asks for the default pointer instead of
+    /// sending a bitmap for the standard arrow (#625).
+    #[test]
+    fn a_pointer_message_travels_to_the_tab() {
+        assert!(matches!(
+            pointer_change(&ActiveStageOutput::PointerDefault),
+            Some(Pointer::System)
+        ));
+        assert!(matches!(
+            pointer_change(&ActiveStageOutput::PointerHidden),
+            Some(Pointer::Hidden)
+        ));
+
+        // A bitmap keeps its hotspot and its pixels: the tab anchors the arrow
+        // by the tip, and draws exactly what the far side sent.
+        let bitmap = ironrdp_graphics::pointer::DecodedPointer {
+            width: 2,
+            height: 1,
+            hotspot_x: 1,
+            hotspot_y: 0,
+            bitmap_data: vec![0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff],
+        };
+        match pointer_change(&ActiveStageOutput::PointerBitmap(std::sync::Arc::new(bitmap))) {
+            Some(Pointer::Bitmap(pointer)) => {
+                assert_eq!((pointer.width, pointer.height), (2, 1));
+                assert_eq!((pointer.hotspot_x, pointer.hotspot_y), (1, 0));
+                assert_eq!(pointer.pixels.len(), 8);
+            }
+            _ => panic!("a pointer bitmap was dropped"),
+        }
+
+        // Everything else is a picture update, not a statement about the
+        // pointer: it must not repaint the cursor on every frame.
+        assert!(pointer_change(&ActiveStageOutput::ResponseFrame(Vec::new())).is_none());
     }
 }

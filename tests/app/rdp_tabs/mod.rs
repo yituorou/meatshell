@@ -303,3 +303,60 @@ fn a_card_that_already_ended_is_left_alone() {
     assert_eq!(row.status.as_str(), "Remote desktop disconnected");
     assert_eq!(row.detail.as_str(), "Disconnected from the tab");
 }
+
+/// The tab owns the pointer: it draws the far side's bitmap at the mouse
+/// position, shows the system arrow when the far side asks for the default
+/// pointer, and draws nothing when the desktop hid it. Leaving the OS arrow on
+/// top of a drawn pointer shows two cursors that drift apart once the desktop
+/// is scaled; dropping the system arrow instead left a Windows desktop with no
+/// pointer to move at all (#625).
+#[test]
+fn the_pointer_follows_what_the_far_side_asked_for() {
+    let ui = window();
+    let mut row = running_card(&ui, "rdp-9");
+    assert_eq!(
+        row.pointer_kind,
+        rdp_tabs::POINTER_SYSTEM,
+        "a fresh card shows the system arrow"
+    );
+
+    rdp_tabs::apply_pointer(
+        &mut row,
+        &crate::rdp_live::Pointer::Bitmap(crate::rdp_live::PointerBitmap {
+            width: 2,
+            height: 1,
+            hotspot_x: 1,
+            hotspot_y: 0,
+            pixels: vec![0xff; 8],
+        }),
+    );
+    assert_eq!(
+        row.pointer_kind,
+        rdp_tabs::POINTER_BITMAP,
+        "a pointer bitmap did not become the tab's own pointer"
+    );
+    assert_eq!((row.pointer_w, row.pointer_h), (2, 1));
+    assert_eq!(
+        (row.pointer_hot_x, row.pointer_hot_y),
+        (1, 0),
+        "the hotspot is what anchors the arrow to the mouse"
+    );
+    assert!(
+        row.pointer_image.size().width > 0,
+        "the bitmap never became an image to draw"
+    );
+
+    rdp_tabs::apply_pointer(&mut row, &crate::rdp_live::Pointer::Hidden);
+    assert_eq!(row.pointer_kind, rdp_tabs::POINTER_HIDDEN);
+    assert_eq!(
+        row.pointer_w, 0,
+        "a hidden pointer left the previous bitmap on screen"
+    );
+
+    rdp_tabs::apply_pointer(&mut row, &crate::rdp_live::Pointer::System);
+    assert_eq!(
+        row.pointer_kind,
+        rdp_tabs::POINTER_SYSTEM,
+        "the default pointer the far side asked for was dropped, leaving no cursor"
+    );
+}
