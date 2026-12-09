@@ -9,6 +9,7 @@
 import { Theme, ThemePalette } from "theme.slint";
 import { ModalScope, ModalLayer } from "modal.slint";
 import { LabeledInput, GhostButton } from "widgets.slint";
+import { LineEdit, Palette } from "std-widgets.slint";
 
 // One row in the process table. Lives here (not app.slint) so both the main
 // window and this window can import it without a circular dependency.
@@ -17,7 +18,8 @@ export struct ProcRow {
     pid: string,
     user: string,
     cpu: string,       // "12.3" (percent, one decimal)
-    mem: string,       // "4.5"
+    mem: string,       // "4.5" (percent)
+    mem-mb: string,    // "128.4" (resident MiB, one decimal)
     command: string,   // truncated args
     cpu-frac: float,   // 0.0..1.0, drives the row load bar
     own-process: bool, // may terminate without root authentication
@@ -101,6 +103,9 @@ export component ProcWindow inherits Window {
     no-frame: root.custom-titlebar;
     in property <[ProcRow]> proc-list;       // top remote processes by CPU
     in property <string> host;               // "user@host" shown in the titlebar
+    // Search filter, owned by this window and mirrored into AppWindow by Rust
+    // so the periodic refresh keeps producing the same filtered rows.
+    in-out property <string> proc-search;
 
     in-out property <string> action-status;
     in-out property <bool> action-busy;
@@ -115,6 +120,21 @@ export component ProcWindow inherits Window {
     property <string> root-password;
     property <length> menu-x;
     property <length> menu-y;
+    // Hover tooltip for the command column. Kept here so it can outlive the
+    // pointer leaving the cell: moving onto the tooltip itself keeps it open.
+    property <bool> cmd-tip-visible;
+    property <string> cmd-tip-command;
+    property <length> cmd-tip-anchor-x;
+    property <length> cmd-tip-anchor-y;
+    property <bool> cmd-tip-hide-pending;
+    property <length> cmd-tip-w: min(420px, root.width - 2 * root.shadow-pad - 16px);
+    property <length> cmd-tip-h: cmd-tip-text.preferred-height + 16px;
+    property <length> cmd-tip-x: min(max(root.shadow-pad + 8px, root.cmd-tip-anchor-x + 14px),
+        root.width - root.shadow-pad - root.cmd-tip-w - 8px);
+    property <length> cmd-tip-y:
+        root.cmd-tip-anchor-y + 20px + root.cmd-tip-h <= root.height - root.shadow-pad - 8px
+            ? root.cmd-tip-anchor-y + 20px
+            : max(root.shadow-pad + 8px, root.cmd-tip-anchor-y - root.cmd-tip-h - 12px);
 
     // Not `close`: Slint 1.18 windows have a builtin close() this would shadow.
     callback close-window();
@@ -122,6 +142,7 @@ export component ProcWindow inherits Window {
     callback win-resize-se();     // start an OS resize from the bottom-right grip
     callback copy-pid(string);
     callback terminate-process(string /* tab id */, string /* pid */, string /* root password, empty for own process */);
+    callback search-changed(string);
 
     // Create the confirmation dialog only after the context-menu click event
     // has fully completed, preventing pointer-up fall-through on any backend.
@@ -134,13 +155,62 @@ export component ProcWindow inherits Window {
         }
     }
 
-    min-width: 420px;
-    min-height: 280px;
+    // Grace period when the pointer leaves the command cell or the tooltip, so
+    // moving from one to the other does not make the tooltip flicker away.
+    cmd-tip-hide-timer := Timer {
+        interval: 400ms;
+        running: root.cmd-tip-hide-pending;
+        triggered => {
+            root.cmd-tip-hide-pending = false;
+            root.cmd-tip-visible = false;
+        }
+    }
+
+    min-width: 460px;
+    min-height: 300px;
     preferred-width: 640px;
     preferred-height: 520px;
-    // Opaque base; the wallpaper Image covers it and the panels frost over the
-    // image (mirrors AppWindow) so this window matches the immersive look.
-    background: Theme.window-base;
+    // Frameless platforms reserve a transparent margin around the visible card
+    // for the in-window drop shadow below. macOS keeps its native frame, whose
+    // own shadow already separates the window from whatever is behind it.
+    property <length> shadow-pad: root.custom-titlebar ? 16px : 0px;
+    background: root.custom-titlebar ? transparent : Theme.window-base;
+    // std-widgets (the search LineEdit) follow Slint's Palette rather than our
+    // Theme, so keep the two in step or the field stays light in dark mode.
+    init => { Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light; }
+    changed dark-mode => {
+        Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
+    // A tooltip belongs to the rows it was opened from. When the filter or the
+    // result set changes under a stationary pointer, drop it instead of leaving
+    // the previous command floating over different rows (or an empty table).
+    property <int> proc-count: root.proc-list.length;
+    changed proc-search => {
+        root.cmd-tip-visible = false;
+        root.cmd-tip-hide-pending = false;
+    }
+    changed proc-count => {
+        root.cmd-tip-visible = false;
+        root.cmd-tip-hide-pending = false;
+    }
+
+    // One rounded surface carrying the whole UI, with a theme-aware cast shadow
+    // so the detached monitor reads as a popup floating above the main window.
+    Rectangle {
+        x: root.shadow-pad;
+        y: root.shadow-pad;
+        width: parent.width - 2 * root.shadow-pad;
+        height: parent.height - 2 * root.shadow-pad;
+        background: Theme.window-base;
+        border-radius: root.custom-titlebar ? Theme.radius-md : 0px;
+        border-width: root.custom-titlebar ? 1px : 0px;
+        border-color: Theme.border-strong;
+        clip: root.custom-titlebar;
+        drop-shadow-blur: root.custom-titlebar ? 14px : 0px;
+        drop-shadow-offset-y: 3px;
+        // Dark surfaces need a deeper cast to read at all; on light surfaces the
+        // same alpha looks like a dirty smudge, so keep it much lighter there.
+        drop-shadow-color: Theme.dark ? #000000b8 : #00000042;
 
     // Immersive wallpaper layer — behind everything, frosted by the panel above.
     if Theme.wallpaper-active : Image {
@@ -167,9 +237,15 @@ export component ProcWindow inherits Window {
     }
 
     ModalScope {
+        width: parent.width;
+        height: parent.height;
         active: !root.terminate-dialog-open;
         is-mac: root.is-mac;
-        cancel-requested => { root.close-window(); }
+        cancel-requested => {
+            root.cmd-tip-visible = false;
+            root.cmd-tip-hide-pending = false;
+            root.close-window();
+        }
     VerticalLayout {
         spacing: 0;
 
@@ -232,7 +308,11 @@ export component ProcWindow inherits Window {
                     animate background { duration: 90ms; }
                     close-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.close-window(); }
+                        clicked => {
+                            root.cmd-tip-visible = false;
+                            root.cmd-tip-hide-pending = false;
+                            root.close-window();
+                        }
                     }
                     Text {
                         text: "\u{E5CD}";
@@ -251,6 +331,21 @@ export component ProcWindow inherits Window {
             padding: 12px;
             spacing: 8px;
 
+            // Fuzzy search: app/command name, PID or listening port. Rust does
+            // the filtering (the rows are a shared model) and mirrors the query
+            // into the main window for the periodic refresh.
+            HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    font-size: Theme.fs-sm;
+                    placeholder-text: @tr("Search name, PID or port (comma separated)…");
+                    text <=> root.proc-search;
+                    edited(text) => { root.search-changed(text); }
+                }
+            }
+
             // Column header.
             HorizontalLayout {
                 padding-left: 6px;
@@ -262,6 +357,11 @@ export component ProcWindow inherits Window {
                        horizontal-alignment: right; }
                 Text { text: "MEM%"; width: 52px; color: Theme.text-muted; font-size: Theme.fs-xs;
                        horizontal-alignment: right; }
+                Text { text: @tr("MEM (MB)"); width: 66px; color: Theme.text-muted; font-size: Theme.fs-xs;
+                       horizontal-alignment: right; }
+                // Slightly wider gap between the numeric memory column and the
+                // free-form command column.
+                Rectangle { width: 6px; background: transparent; }
                 Text { text: @tr("Command"); horizontal-stretch: 1; color: Theme.text-muted; font-size: Theme.fs-xs; }
             }
 
@@ -282,7 +382,7 @@ export component ProcWindow inherits Window {
                     spacing: 1px;
 
                     if root.proc-list.length == 0 : Text {
-                        text: @tr("No processes");
+                        text: root.proc-search != "" ? @tr("No matching processes") : @tr("No processes");
                         color: Theme.text-muted;
                         font-size: Theme.fs-xs;
                     }
@@ -343,14 +443,78 @@ export component ProcWindow inherits Window {
                             Text { text: p.mem; width: 52px; color: Theme.text-secondary;
                                    font-size: Theme.fs-xs; vertical-alignment: center;
                                    horizontal-alignment: right; }
-                            Text { text: p.command; horizontal-stretch: 1; color: Theme.text-muted;
-                                   font-size: Theme.fs-xs; vertical-alignment: center; overflow: elide; }
+                            Text { text: p.mem-mb; width: 66px; color: Theme.text-secondary;
+                                   font-size: Theme.fs-xs; vertical-alignment: center;
+                                   horizontal-alignment: right; }
+                            Rectangle { width: 6px; background: transparent; }
+                            // Command cell: clip the row text to this column and
+                            // elide at the right edge. Hovering shows the full
+                            // command in a window-level tooltip (below) that can
+                            // itself be hovered without closing.
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                clip: true;
+                                cmd-text := Text {
+                                    x: 0;
+                                    width: parent.width;
+                                    text: p.command;
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-xs;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: left;
+                                    overflow: elide;
+                                    // If this row's command changes while the
+                                    // pointer rests here (new sample, reorder or
+                                    // search), the old tooltip no longer matches.
+                                    changed text => {
+                                        root.cmd-tip-visible = false;
+                                        root.cmd-tip-hide-pending = false;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: default;                                    pointer-event(e) => {
+                                        // The cell sits above the row's own
+                                        // TouchArea, so mirror its context menu.
+                                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                            root.cmd-tip-visible = false;
+                                            root.cmd-tip-hide-pending = false;
+                                            root.selected-pid = p.pid;
+                                            root.selected-tab-id = p.tab-id;
+                                            root.selected-user = p.user;
+                                            root.selected-command = p.command;
+                                            root.selected-own-process = p.own-process;
+                                            root.menu-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                            root.menu-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                            proc-menu.show();
+                                        }
+                                    }
+                                    changed has-hover => {
+                                        if (self.has-hover) {
+                                            // Only elided text (not short commands)
+                                            // gets a tooltip.
+                                            if (cmd-text.preferred-width > cmd-text.width) {
+                                                root.cmd-tip-hide-pending = false;
+                                                root.cmd-tip-command = p.command;
+                                                root.cmd-tip-anchor-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                                root.cmd-tip-anchor-y = self.absolute-position.y - root.absolute-position.y + self.mouse-y;
+                                                root.cmd-tip-visible = true;
+                                            } else {
+                                                root.cmd-tip-visible = false;
+                                                root.cmd-tip-hide-pending = false;
+                                            }
+                                        } else if (!cmd-tip-touch.has-hover) {
+                                            root.cmd-tip-hide-pending = true;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+    }  // ModalScope
 
     proc-menu := PopupWindow {
         x: min(root.menu-x, root.width - self.width - 8px);
@@ -480,13 +644,14 @@ export component ProcWindow inherits Window {
             }
         }
     }
+    }  // surface
 
     // --- Bottom-right resize grip (frameless platforms) --------------------
     if root.custom-titlebar : Rectangle {
         width: 16px;
         height: 16px;
-        x: root.width - self.width;
-        y: root.height - self.height;
+        x: root.width - self.width - root.shadow-pad;
+        y: root.height - self.height - root.shadow-pad;
         TouchArea {
             mouse-cursor: nwse-resize;
             pointer-event(e) => {
@@ -503,5 +668,42 @@ export component ProcWindow inherits Window {
         Rectangle { x: parent.width - 5px;  y: parent.height - 9px;  width: 2px; height: 2px;
                     background: Theme.text-muted; }
     }
+
+    // Command hover tooltip. A plain overlay (not the built-in Tooltip popup) so
+    // it stays open while the pointer is over it, and is clamped inside the
+    // window instead of being cut off at the right edge.
+    Rectangle {
+        visible: root.cmd-tip-visible;
+        x: root.cmd-tip-x;
+        y: root.cmd-tip-y;
+        width: root.cmd-tip-w;
+        height: root.cmd-tip-h;
+        background: Theme.popup-bg;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        clip: true;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.dark ? #000000a0 : #00000042;
+        cmd-tip-text := Text {
+            x: 12px;
+            y: 8px;
+            width: parent.width - 24px;
+            text: root.cmd-tip-command;
+            color: Theme.text-primary;
+            font-family: Theme.font-mono;
+            font-size: Theme.fs-xs;
+            wrap: char-wrap;
+        }
+        cmd-tip-touch := TouchArea {
+            mouse-cursor: default;
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.cmd-tip-hide-pending = false;
+                } else {
+                    root.cmd-tip-hide-pending = true;
+                }
+            }
+        }
     }
 }

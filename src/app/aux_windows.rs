@@ -17,6 +17,9 @@ pub(super) fn wire_monitor_windows(ctx: &WinCtx) {
         proc_win.on_close_window(move || {
             if let Some(main) = main_weak.upgrade() {
                 main.set_process_window_open(false);
+                // Revert the active session to the lightweight sampler now that
+                // no process window is consuming the detailed list.
+                main.invoke_refresh_sidebar();
             }
             if let Some(w) = weak.upgrade() {
                 let _ = w.hide();

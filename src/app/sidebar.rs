@@ -8,6 +8,35 @@ pub(super) fn sidebar_updates_visible(win: &AppWindow) -> bool {
     dynamic_sidebar_visible(win.get_dynamic_ui_active(), win.get_sidebar_collapsed())
 }
 
+/// Tell the active tab's session whether the detailed process sampler is needed.
+/// Only the process window consumes ports/extra rows, so everything else stays
+/// on the original lightweight `ps` sample. Idempotent: `detailed` remembers the
+/// tab that currently has the sampler enabled.
+fn sync_process_detail(
+    win: &AppWindow,
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    detailed: &Rc<RefCell<Option<String>>>,
+) {
+    let desired = win
+        .get_process_window_open()
+        .then(|| win.get_active_tab_id().to_string());
+    let mut previous = detailed.borrow_mut();
+    if previous.as_deref() == desired.as_deref() {
+        return;
+    }
+    if let Some(prev) = previous.take() {
+        if let Some(handle) = handles.borrow().get(&prev) {
+            handle.set_process_detail(false);
+        }
+    }
+    if let Some(active) = desired.as_ref() {
+        if let Some(handle) = handles.borrow().get(active) {
+            handle.set_process_detail(true);
+        }
+    }
+    *previous = desired;
+}
+
 pub(super) fn refresh_process_model(win: &AppWindow, statuses: &TabStatuses) {
     // The detached process window can be focused while the main window is not,
     // so its own open state—not main-window activity—controls live updates.
@@ -15,12 +44,13 @@ pub(super) fn refresh_process_model(win: &AppWindow, statuses: &TabStatuses) {
         return;
     }
     let active = win.get_active_tab_id().to_string();
+    let query = win.get_proc_search().to_string();
     let rows = statuses
         .lock()
         .unwrap()
         .get(&active)
         .filter(|status| status.state == 1)
-        .map(|status| proc_rows(&status.procs, &status.user, &active))
+        .map(|status| proc_rows(&status.procs, &status.user, &active, &query))
         .unwrap_or_default();
     if let Some(model) = win
         .get_proc_list()
@@ -122,7 +152,8 @@ pub(super) fn refresh_sidebar(
             .as_any()
             .downcast_ref::<VecModel<ProcRow>>()
         {
-            vm.set_vec(proc_rows(procs, current_user, tab_id));
+            let query = win.get_proc_search().to_string();
+            vm.set_vec(proc_rows(procs, current_user, tab_id, &query));
         }
     };
     let set_system_models = |win: &AppWindow,
@@ -448,11 +479,16 @@ pub(super) fn wire_sidebar_refresh_and_theme(
         store,
         registry,
         bufs,
+        handles,
         window,
         proc_win,
         editor_win,
         ..
     } = ctx;
+    // Which active tab currently has the detailed process sampler enabled. Kept
+    // per window so switching tabs restores the lightweight sample on the tab
+    // being left behind.
+    let detailed_process_tab: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     // Recompute the sidebar whenever the active tab changes (fired from Slint's
     // `changed active-tab-id`).
     {
@@ -460,9 +496,26 @@ pub(super) fn wire_sidebar_refresh_and_theme(
         let statuses = tab_statuses.clone();
         let local = local_snap.clone();
         let net = local_net_hist.clone();
+        let handles = handles.clone();
+        let detailed = detailed_process_tab.clone();
         window.on_refresh_sidebar(move || {
             if let Some(w) = weak.upgrade() {
+                sync_process_detail(&w, &handles, &detailed);
                 refresh_sidebar(&w, &statuses, &local, &net);
+            }
+        });
+    }
+
+    // Process-window search: mirror the query into the main window (whose
+    // proc-list model is shared and rebuilt on the sampler tick) and re-filter
+    // the current sample immediately so typing has no 2-second lag.
+    {
+        let main_weak = window.as_weak();
+        let statuses = tab_statuses.clone();
+        proc_win.on_search_changed(move |query: SharedString| {
+            if let Some(main) = main_weak.upgrade() {
+                main.set_proc_search(query);
+                refresh_process_model(&main, &statuses);
             }
         });
     }
