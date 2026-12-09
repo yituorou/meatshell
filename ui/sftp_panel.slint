@@ -1415,7 +1415,7 @@ export component SftpPanel inherits Rectangle {
     property <bool> submenu-on-left;
     property <length> submenu-width: 170px;
     property <length> file-menu-width: 186px;
-    property <length> file-menu-height: (15 + (root.dual ? 2 : 0)) * 27px + 8px;
+    property <length> file-menu-height: (16 + (root.dual ? 2 : 0)) * 27px + 8px;
     property <length> copy-menu-height: max(1, root.transfer-targets.length) * 27px + 8px;
     // Show submenu `key` beside the row at `row-y` (its offset in the menu),
     // kept inside the popup; a disabled row closes any open submenu instead.
@@ -1592,6 +1592,14 @@ export component SftpPanel inherits Rectangle {
     property <length> drag-y;
     property <bool> drop-local: false;
     property <bool> drop-remote: false;
+    // Remote row dragged over a folder row of the same list (#611): the index
+    // of that folder, highlighted as the drop target; -1 when the cursor is on
+    // anything else (a file, the dragged rows themselves, whitespace).
+    property <int> drop-into-row: -1;
+    // The cursor is over the remote half. The classic single-pane view has no
+    // local half — the remote list fills the panel — so only the split view
+    // has to stay out of the left pane.
+    property <bool> over-remote: false;
     property <length> drop-x;
     property <length> drop-y;
     property <length> drop-w;
@@ -1621,22 +1629,64 @@ export component SftpPanel inherits Rectangle {
         root.drag-y = ay - root.absolute-position.y;
         let top = root.content-top;
         let bottom = max(top, root.height - 18px);
-        root.drop-local = root.drag-from == "remote"
+        root.drop-local = root.dual && root.drag-from == "remote"
             && root.drag-x >= 0px && root.drag-x <= root.local-w
             && root.drag-y >= top && root.drag-y <= bottom;
-        root.drop-remote = root.drag-from == "local"
-            && root.drag-x >= root.local-w + 5px && root.drag-x <= root.width
-            && root.drag-y >= top && root.drag-y <= bottom;
+        root.over-remote = root.drag-x >= 0px && root.drag-x <= root.width
+            && root.drag-y >= top && root.drag-y <= bottom
+            && (!root.dual || root.drag-x >= root.local-w + 5px);
+        root.drop-remote = root.drag-from == "local" && root.over-remote;
+        // Only a remote row can be dropped on a folder row; anything else
+        // clears the highlight (the row handler sets it again on each move).
+        if (!root.over-remote || root.drag-from != "remote") {
+            root.drop-into-row = -1;
+        }
         root.drop-x = root.drop-local ? 0px : root.local-w + 5px;
         root.drop-y = top;
         root.drop-w = root.drop-local ? root.local-w : max(0px, root.width - root.local-w - 5px);
         root.drop-h = max(0px, root.height - top - 18px);
     }
 
+    // The folder row a dragged remote row would land on (#611). Rows are a
+    // fixed 24px tall, so the target is just the offset from the row the drag
+    // began on: no layout reads, no hit-testing against element positions.
+    // -1 when the pointer is off the remote list, on a file, or on a row that
+    // is part of the drag itself (a folder cannot move into itself).
+    public function folder-under(source: int, delta-y: length, multi: bool) -> int {
+        if (!root.over-remote) { return -1; }
+        let target = source + floor(delta-y / 24px);
+        if (target < 0 || target >= root.entries.length) { return -1; }
+        let hit = root.entries[target];
+        if (!hit.is-dir) { return -1; }
+        if (multi ? hit.selected : target == source) { return -1; }
+        return target;
+    }
+
+    // Resolve (and highlight) the folder a remote row would land on. Called on
+    // every pointer move — that is the highlight — and once more on release,
+    // where the row hands over the pointer's offset inside itself, so the drop
+    // target is computed from the release position and not from a stale state.
+    public function resolve-drop(source: int, delta-y: length, multi: bool) -> int {
+        root.drop-into-row = root.drag-from == "remote"
+            ? root.folder-under(source, delta-y, multi)
+            : -1;
+        return root.drop-into-row;
+    }
+
     public function end-drag(ax: length, ay: length) {
         if (!root.drag-active) { return; }
         root.update-drag(ax, ay);
-        if (root.drag-from == "local" && root.drop-remote) {
+        let folder = root.drop-into-row;
+        if (folder >= 0) {
+            // Remote → remote move (#611): the checked set when several rows are
+            // dragging, otherwise the dragged row, into the highlighted folder.
+            if (root.drag-count > 1) {
+                root.move-selected-into(root.entries[folder].full-path);
+            } else if (root.drag-row >= 0 && root.drag-row < root.entries.length) {
+                root.move-into(root.entries[root.drag-row].full-path,
+                               root.entries[folder].full-path);
+            }
+        } else if (root.drag-from == "local" && root.drop-remote) {
             if (root.drag-count > 1) {
                 root.local-upload-selected();
             } else if (root.drag-row >= 0 && root.drag-row < root.local-entries.length) {
@@ -1660,7 +1710,14 @@ export component SftpPanel inherits Rectangle {
         root.drag-label = "";
         root.drop-local = false;
         root.drop-remote = false;
+        root.drop-into-row = -1;
+        root.over-remote = false;
     }
+
+    callback move-into(string /* remote path */, string /* destination folder */);
+    callback move-selected-into(string /* destination folder */);
+    callback copy-remote(string /* remote path */);
+    callback copy-remote-selected();
 
     // Drag-to-dock: empty areas of the panel are a grab handle; coordinates are
     // reported in window space so the parent can compute the target edge (#dock).
@@ -2898,6 +2955,21 @@ export component SftpPanel inherits Rectangle {
                                         && (event.text == "v" || event.text == "V"))) {
                                 root.paste-upload(root.current-path);
                                 accept
+                            } else if ((event.text == "c" || event.text == "C")
+                                    && (Theme.is-mac ? event.modifiers.meta : event.modifiers.control)
+                                    && !event.modifiers.alt && !event.modifiers.shift) {
+                                // Cmd/Ctrl+C copies remote entries within the app
+                                // (#611): the checked set, else the highlighted row.
+                                if (root.selected-count > 0) {
+                                    root.copy-remote-selected();
+                                } else if (root.selected-row >= 0 && root.selected-row < root.entries.length) {
+                                    root.copy-remote(root.entries[root.selected-row].full-path);
+                                } else {
+                                    root.forward-key(event.text,
+                                        Theme.is-mac ? event.modifiers.meta : event.modifiers.control,
+                                        event.modifiers.alt, event.modifiers.shift);
+                                }
+                                accept
                             } else if ((event.text == "a" || event.text == "A")
                                     && (Theme.is-mac ? event.modifiers.meta : event.modifiers.control)
                                     && !event.modifiers.alt && !event.modifiers.shift) {
@@ -2955,37 +3027,35 @@ export component SftpPanel inherits Rectangle {
 
                             for entry[i] in root.entries : row := Rectangle {
                                 height: 24px;
-                                background: entry.selected
-                                    ? #4a90e235
-                                    : (i == root.selected-row
-                                        ? #4a90e240
-                                        : (row-ta.has-hover
-                                            ? #4a90e225
-                                            : (mod(i, 2) == 0 ? transparent : #ffffff08)));
+                                // The folder a dragged row would move into (#611).
+                                background: i == root.drop-into-row
+                                    ? #4a90e266
+                                    : (entry.selected
+                                        ? #4a90e235
+                                        : (i == root.selected-row
+                                            ? #4a90e240
+                                            : (row-ta.has-hover
+                                                ? #4a90e225
+                                                : (mod(i, 2) == 0 ? transparent : #ffffff08))));
 
                                 row-ta := TouchArea {
                                     mouse-cursor: pointer;
-                                    // In the split view a row can be dropped on the
-                                    // local half (download); otherwise the row is
-                                    // dragged out to the OS file manager (#504) and
-                                    // a split-view drag that leaves the panel hands
-                                    // over to that same OS drag.
+                                    // A row is dragged inside the panel first: onto
+                                    // the local half (download), onto a folder row
+                                    // (move, #611), or — when the drag leaves the
+                                    // panel — handed to the OS as a drag-out (#504).
                                     moved => {
                                         if (self.pressed && !root.drag-out-started
                                                 && (abs(self.mouse-x - self.pressed-x) > 6px
                                                     || abs(self.mouse-y - self.pressed-y) > 6px)) {
                                             root.drag-out-started = true;
-                                            if (root.dual) {
-                                                root.begin-drag(
-                                                    "remote",
-                                                    i,
-                                                    entry.selected && root.selected-count > 1 ? root.selected-count : 1,
-                                                    entry.selected && root.selected-count > 1 ? @tr("Selected items") : entry.name,
-                                                    self.absolute-position.x + self.mouse-x,
-                                                    self.absolute-position.y + self.mouse-y);
-                                            } else {
-                                                root.drag-out(i);
-                                            }
+                                            root.begin-drag(
+                                                "remote",
+                                                i,
+                                                entry.selected && root.selected-count > 1 ? root.selected-count : 1,
+                                                entry.selected && root.selected-count > 1 ? @tr("Selected items") : entry.name,
+                                                self.absolute-position.x + self.mouse-x,
+                                                self.absolute-position.y + self.mouse-y);
                                         } else if (root.drag-out-started && root.drag-active) {
                                             let ax = self.absolute-position.x + self.mouse-x;
                                             let ay = self.absolute-position.y + self.mouse-y;
@@ -2998,6 +3068,10 @@ export component SftpPanel inherits Rectangle {
                                                 root.drag-out(i);
                                             } else {
                                                 root.update-drag(ax, ay);
+                                                // Only a folder that is not part of
+                                                // the drag can take the drop.
+                                                root.resolve-drop(i, self.mouse-y,
+                                                    root.drag-count > 1);
                                             }
                                         }
                                     }
@@ -3020,6 +3094,11 @@ export component SftpPanel inherits Rectangle {
                                     pointer-event(ev) => {
                                         if (ev.kind == PointerEventKind.up) {
                                             if (root.drag-out-started && root.drag-active) {
+                                                // Resolve the target from where the
+                                                // pointer actually is now (#611), then
+                                                // commit the gesture.
+                                                root.resolve-drop(i, self.mouse-y,
+                                                    root.drag-count > 1);
                                                 root.end-drag(self.absolute-position.x + self.mouse-x,
                                                               self.absolute-position.y + self.mouse-y);
                                             }
@@ -3315,6 +3394,23 @@ export component SftpPanel inherits Rectangle {
                                     close-menu => { file-menu.close(); }
                                 }
                                 Rectangle { height: 1px; background: Theme.border-subtle; }
+                                // Remote copy / paste pair (#611): Copy stashes the
+                                // entries in the app's remote clipboard, Paste writes
+                                // them into the folded folder — or the current one —
+                                // duplicating instead of overwriting.
+                                SftpMenuItem {
+                                    label: root.menu-on-selection ? @tr("Copy checked items") : @tr("Copy");
+                                    enabled: root.menu-target != "";
+                                    clicked => {
+                                        if (root.menu-on-selection) {
+                                            root.copy-remote-selected();
+                                        } else {
+                                            root.copy-remote(root.menu-target);
+                                        }
+                                    }
+                                    hovered => { root.open-submenu = ""; }
+                                    close-menu => { file-menu.close(); }
+                                }
                                 // Upload copied files (#508): into the right-clicked
                                 // folder, else the folder being shown.
                                 SftpMenuItem {

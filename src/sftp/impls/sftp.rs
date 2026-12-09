@@ -97,6 +97,17 @@ impl SftpHandle {
             target_dir,
         });
     }
+    /// Paste remote entries back into this session's `target_dir` (#611).
+    pub fn copy_within(&self, remotes: Vec<String>, target_dir: String) {
+        let _ = self.commands.send(SftpCommand::CopyWithin {
+            remotes,
+            target_dir,
+        });
+    }
+    /// Move remote entries into `dir` — a remote row dropped on a folder (#611).
+    pub fn move_into(&self, paths: Vec<String>, dir: String) {
+        let _ = self.commands.send(SftpCommand::MoveInto { paths, dir });
+    }
     pub fn toggle_tree_node(&self, path: String) {
         let _ = self.commands.send(SftpCommand::ToggleTreeNode(path));
     }
@@ -1346,6 +1357,131 @@ async fn run_sftp(
                 });
             }
 
+            SftpCommand::CopyWithin {
+                remotes,
+                target_dir,
+            } => {
+                // Paste of remote entries into the same session (#611). Shares
+                // CopyTo's staging so folders travel as folders; KeepBoth makes a
+                // paste next to the original a duplicate instead of an overwrite.
+                let sftp = sftp.clone();
+                let handle = handle.clone();
+                let events = events.clone();
+                let cancels_done = cancels.clone();
+                let commands = self_tx.clone();
+                transfers.spawn(async move {
+                    let _ = events.send(SessionEvent::SftpStatus(format!(
+                        "{} {} {}...",
+                        t("复制", "Copying"),
+                        remotes.len(),
+                        t("项", "items")
+                    )));
+                    for remote in remotes {
+                        match stage_remote_for_copy(
+                            &sftp,
+                            &handle,
+                            &remote,
+                            &events,
+                            &cancels_done,
+                        )
+                        .await
+                        {
+                            Ok((local, cleanup_root)) => {
+                                let _ = commands.send(SftpCommand::Upload {
+                                    local,
+                                    remote_dir: target_dir.clone(),
+                                    cleanup_after: Some(cleanup_root),
+                                    conflict: UploadConflict::KeepBoth,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = events.send(SessionEvent::SftpStatus(format!(
+                                    "{}: {e}",
+                                    t("复制失败", "Copy failed")
+                                )));
+                            }
+                        }
+                    }
+                });
+            }
+
+            SftpCommand::MoveInto { paths, dir } => {
+                // A remote row dropped on a folder (#611). `rename` is the move
+                // primitive; a name already taken at the destination is refused
+                // instead of overwritten, because SFTP servers disagree on
+                // whether `rename` may clobber (OpenSSH fails, others replace).
+                let dir = {
+                    let trimmed = dir.trim_end_matches('/');
+                    if trimmed.is_empty() {
+                        "/".to_string()
+                    } else {
+                        trimmed.to_string()
+                    }
+                };
+                let _ = events.send(SessionEvent::SftpStatus(format!(
+                    "{} {} {}...",
+                    t("移动", "Moving"),
+                    paths.len(),
+                    t("项", "items")
+                )));
+                let mut moved = 0usize;
+                let mut failed: Vec<String> = Vec::new();
+                let mut refresh: Option<String> = None;
+                for path in &paths {
+                    let Some(dest) = move_destination(path, &dir) else {
+                        // Already there, or dropped on itself / its own child.
+                        continue;
+                    };
+                    let name = base_name(path);
+                    if sftp.metadata(&dest).await.is_ok() {
+                        failed.push(format!("{name} ({})", t("目标已存在", "already exists")));
+                        continue;
+                    }
+                    match sftp.rename(path, &dest).await {
+                        Ok(_) => {
+                            moved += 1;
+                            refresh.get_or_insert_with(|| parent_dir(path));
+                            // Same tree hygiene as delete (#189): a moved folder
+                            // takes its cached descendants along, so they are
+                            // dropped here and re-listed under the new parent.
+                            let prefix = format!("{}/", path.trim_end_matches('/'));
+                            tree_dirs.retain(|p, _| p != path && !p.starts_with(&prefix));
+                            tree_expanded.retain(|p| p != path && !p.starts_with(&prefix));
+                        }
+                        Err(e) => failed.push(format!("{name} ({e})")),
+                    }
+                }
+                if moved > 0 {
+                    let mut parents: Vec<String> = paths.iter().map(|p| parent_dir(p)).collect();
+                    parents.push(dir.clone());
+                    parents.sort();
+                    parents.dedup();
+                    for p in &parents {
+                        sync_tree_dir(&sftp, p, &mut tree_dirs).await;
+                    }
+                    emit_tree(&tree_dirs, &tree_expanded, &events);
+                }
+                if let Some(refresh) = refresh {
+                    if let Ok(entries) = list_dir_impl(&sftp, &refresh).await {
+                        publish_dir_entries(
+                            &handle,
+                            &owner_cache,
+                            &names_ready_rx,
+                            &events,
+                            refresh,
+                            entries,
+                        )
+                        .await;
+                    }
+                }
+                let done = format!("{} {} {}", t("已移动", "Moved"), moved, t("项", "items"));
+                let _ = events.send(SessionEvent::SftpStatus(if failed.is_empty() {
+                    done
+                } else {
+                    format!("{done}: {}", failed.join("; "))
+                }));
+            }
+
             SftpCommand::Delete(path) => {
                 let filename = base_name(&path);
                 let _ = events.send(SessionEvent::SftpStatus(format!(
@@ -2237,6 +2373,29 @@ fn parent_dir(path: &str) -> String {
         Some(0) | None => "/".to_string(),
         Some(i) => p[..i].to_string(),
     }
+}
+
+/// Where moving `path` into the folder `dir` puts it (#611). `None` when the
+/// entry already lives in that folder, or when `dir` is the entry itself or
+/// inside it — dropping a folder on its own child is not a move.
+fn move_destination(path: &str, dir: &str) -> Option<String> {
+    let dir = dir.trim_end_matches('/');
+    let dir = if dir.is_empty() { "/" } else { dir };
+    let path = path.trim_end_matches('/');
+    let name = base_name(path);
+    if parent_dir(path) == dir || path == dir {
+        return None;
+    }
+    if let Some(rest) = dir.strip_prefix(path) {
+        if rest.starts_with('/') {
+            return None;
+        }
+    }
+    Some(if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{dir}/{name}")
+    })
 }
 
 /// Open a local file with the OS default application.
@@ -4283,6 +4442,48 @@ mod transfer_event_tests {
         assert_eq!(samples.last().unwrap().0, TRANSFER_DONE);
         assert!(samples[..samples.len() - 1].iter().all(|s| s.0 == TRANSFER_ACTIVE));
         assert!(samples.windows(2).all(|s| s[0].1 <= s[1].1 && s[0].2 <= s[1].2));
+    }
+}
+
+#[cfg(test)]
+mod move_into_tests {
+    use super::move_destination;
+
+    #[test]
+    fn moving_into_a_sibling_folder_keeps_the_name() {
+        assert_eq!(
+            move_destination("/home/me/a.txt", "/home/me/logs"),
+            Some("/home/me/logs/a.txt".into())
+        );
+        assert_eq!(
+            move_destination("/home/me/logs", "/home/me/archive/2026"),
+            Some("/home/me/archive/2026/logs".into())
+        );
+        // A trailing slash on the folder (breadcrumbs, typed paths) is fine.
+        assert_eq!(
+            move_destination("/srv/a.txt", "/srv/b/"),
+            Some("/srv/b/a.txt".into())
+        );
+        // The root as the destination.
+        assert_eq!(move_destination("/srv/a.txt", "/"), Some("/a.txt".into()));
+    }
+
+    #[test]
+    fn dropping_where_the_entry_already_is_is_a_no_op() {
+        assert_eq!(move_destination("/home/me/a.txt", "/home/me"), None);
+        assert_eq!(move_destination("/home/me/a.txt", "/home/me/"), None);
+        assert_eq!(move_destination("/a.txt", "/"), None);
+    }
+
+    #[test]
+    fn a_folder_cannot_be_dropped_on_itself_or_a_descendant() {
+        assert_eq!(move_destination("/home/me/logs", "/home/me/logs"), None);
+        assert_eq!(move_destination("/home/me/logs", "/home/me/logs/old"), None);
+        // A name that merely starts with the same letters is a different folder.
+        assert_eq!(
+            move_destination("/home/me/logs", "/home/me/logs-old"),
+            Some("/home/me/logs-old/logs".into())
+        );
     }
 }
 
