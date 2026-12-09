@@ -5,6 +5,8 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **修复内嵌远程桌面在 Windows 上鼠标几乎无法移动的问题（#625）。** 之前标签页让客户端把远端的指针合成进画面帧里，自己再把系统光标藏起来；而指针只有在远端重绘画面时才会跟着走，标准箭头更是完全不画（Windows 要求客户端用「自己的默认指针」），于是桌面出来了、指针却几乎不动。现在标签页自己画指针：远端发来指针位图就按热点画在鼠标位置上，要求默认指针时显示系统箭头，远端隐藏指针时不画，三者始终只有一个光标；指针位置直接取本地的鼠标坐标，不再等远端重绘，因此跟随鼠标即时移动，点击落点也与看到的箭头一致。
+- **Fix the mouse almost never moving in the embedded remote desktop on Windows (#625).** The tab used to have the client composite the far side's pointer into the frame and hid the OS cursor; but such a pointer only travels when the desktop repaints, and the standard arrow was not painted at all (Windows asks the client to use its own default pointer), so the desktop appeared while the pointer barely moved. The tab now draws the pointer itself: a bitmap from the far side is drawn at the mouse position anchored by its hotspot, the system arrow is shown when the far side asks for the default pointer, and nothing is drawn when the desktop hides it — always exactly one cursor. Its position comes straight from the local mouse, so it follows immediately instead of waiting for a repaint, and clicks land on the pixel the arrow points at.
 - **系统信息弹窗与进程窗口的外观保持一致。** 修复标题栏 logo 与「系统信息 - IP」文字未垂直居中的问题；无边框平台同样加入透明边距、圆角面板和随亮色 / 暗色主题调整的投影，右下角手柄可拖动调整窗口大小。
 - **The system-information window now matches the process window.** The title-bar icon and the "System information - IP" text are vertically aligned, and on frameless platforms the window gets the same transparent margin, rounded surface and theme-aware shadow, with a working bottom-right resize grip.
 
