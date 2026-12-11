@@ -53,9 +53,12 @@ Project: https://github.com/mbadolato/iTerm2-Color-Schemes
 
 ## OpenH264
 
-The remote desktop decodes H.264 (AVC420 / AVC444) with Cisco's OpenH264,
-compiled from the source vendored in the `openh264-sys2` crate and linked into
-the binary.
+The remote desktop decodes H.264 (AVC420 / AVC444) with Cisco's OpenH264. The
+released packages ship Cisco's own binary (OpenH264 2.7.0, fetched from
+https://ciscobinary.openh264.org by `scripts/fetch_openh264.sh`), which the app
+loads at runtime and checks against the published SHA-256 before using. It is
+also where the H.264 patent coverage comes from: Cisco's binaries carry it,
+builds compiled from source do not.
 
 Copyright (c) 2013, Cisco Systems
 All rights reserved.
@@ -83,6 +86,6 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Note: this build compiles OpenH264 from source, so it carries the BSD license
-above but not the royalty coverage Cisco grants to users of its own prebuilt
-binaries (https://www.openh264.org/faq.html).
+Note: the packages ship Cisco's prebuilt binary rather than a build of their
+source, so the royalty coverage Cisco grants to users of those binaries applies
+(https://www.openh264.org/faq.html). The BSD license above is unchanged.

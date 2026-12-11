@@ -28,6 +28,10 @@ section = "net"
 priority = "optional"
 assets = [
     ["target/release/meatshell", "usr/bin/meatshell", "755"],
+    # H.264 for the remote desktop's graphics pipeline. Loaded at runtime from
+    # this path (`src/rdp_h264.rs`), not linked in: Cisco's binary is the one
+    # with the patent coverage. Fetched by scripts/fetch_openh264.sh.
+    ["target/release/libopenh264.so.8", "usr/lib/meatshell/libopenh264.so.8", "644"],
     ["assets/meatshell.desktop", "usr/share/applications/", "644"],
     ["assets/icon@512.png", "usr/share/icons/hicolor/512x512/apps/meatshell.png", "644"],
     ["THIRD_PARTY_NOTICES.md", "usr/share/doc/meatshell/", "644"],
@@ -164,15 +168,17 @@ ironrdp-dvc = "0.10"
 # rectangle of raw pixels at a time, which is why dragging a window or
 # scrolling a page looked like a slideshow next to mstsc.
 #
-# The bundled H.264 decoder is what makes the pipeline worth having: a server
-# offers EGFX in two codecs, RemoteFX and AVC, and it picks AVC (420, or 444
-# when the client can decode both views) for everything a desktop does. With
-# no decoder the AVC capability sets are filtered out of the advertisement and
-# the session falls back to RemoteFX — and a session that never negotiates a
-# codec reads as "EGFX is not working". `openh264-bundled` compiles Cisco's
-# OpenH264 from the source that ships inside the crate, so the build needs a
-# C++ compiler but no network at build time.
-ironrdp-egfx = { version = "0.5", features = ["openh264-bundled"] }
+# The H.264 decoder is what makes the pipeline worth having: a server offers
+# EGFX in two codecs, RemoteFX and AVC, and it picks AVC (420, or 444 when the
+# client can decode both views) for everything a desktop does. With no decoder
+# the AVC capability sets are filtered out of the advertisement and the session
+# falls back to RemoteFX — which reads as "EGFX is not working".
+#
+# OpenH264 is loaded at runtime rather than compiled in (#631): Cisco's
+# prebuilt binaries carry the H.264 patent coverage, a source build does not,
+# and the installers are meant to ship the former. `src/rdp_h264.rs` says where
+# the file is looked for; the release workflow puts it there.
+ironrdp-egfx = { version = "0.5", features = ["openh264-libloading"] }
 ironrdp-graphics = "0.11"
 ironrdp-pdu = "0.11"
 ironrdp-session = "0.13"

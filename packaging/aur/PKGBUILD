@@ -31,6 +31,10 @@ package() {
     # x86_64 / aarch64, matching the archive's name suffix.
     local _dir="${srcdir}/meatshell-v${pkgver}-linux-${CARCH}"
     install -Dm755 "${_dir}/meatshell"          "${pkgdir}/usr/bin/meatshell"
+    # H.264 for the remote desktop's graphics pipeline, loaded at runtime from
+    # /usr/lib/meatshell (src/rdp_h264.rs searches it). Cisco's build, fetched
+    # by scripts/fetch_openh264.sh when the release archive was made.
+    install -Dm644 "${_dir}/libopenh264.so.8"   "${pkgdir}/usr/lib/meatshell/libopenh264.so.8"
     install -Dm644 "${_dir}/meatshell.desktop"  "${pkgdir}/usr/share/applications/meatshell.desktop"
     install -Dm644 "${_dir}/icon@512.png"       "${pkgdir}/usr/share/icons/hicolor/512x512/apps/meatshell.png"
     install -Dm644 "${_dir}/README.md"          "${pkgdir}/usr/share/doc/${pkgname}/README.md"
