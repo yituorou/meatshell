@@ -7,6 +7,10 @@ pub enum SessionCommand {
     Resize(u32, u32),
     /// Start or pause periodic local/remote resource monitoring for this session.
     SetResourceMonitoring(bool),
+    /// Switch the process sampler between the lightweight list (default, used
+    /// while the process window is closed) and the detailed list (extra rows +
+    /// listening ports, used while it is open). Idempotent.
+    SetProcessDetail(bool),
     /// Start a runtime-only SSH tunnel for this connected session (#206).
     AddTunnel {
         id: String,

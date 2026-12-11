@@ -514,6 +514,11 @@ export component TerminalView inherits Rectangle {
     callback sftp-delete-selected();                // delete checked entries (#100)
     callback sftp-copy-to-target(string, string);
     callback sftp-copy-selected-to-target(string);
+    // Remote → remote inside one session (#611).
+    callback sftp-move-into(string, string);
+    callback sftp-move-selected-into(string);
+    callback sftp-copy-remote(string);
+    callback sftp-copy-remote-selected();
     callback sftp-view(string);
     callback sftp-edit(string);
     callback sftp-open-external(string);
@@ -2786,6 +2791,10 @@ export component TerminalView inherits Rectangle {
             delete-selected()   => { root.sftp-delete-selected(); }
             copy-to-target(path, target) => { root.sftp-copy-to-target(path, target); }
             copy-selected-to-target(target) => { root.sftp-copy-selected-to-target(target); }
+            move-into(path, dir) => { root.sftp-move-into(path, dir); }
+            move-selected-into(dir) => { root.sftp-move-selected-into(dir); }
+            copy-remote(path)   => { root.sftp-copy-remote(path); }
+            copy-remote-selected() => { root.sftp-copy-remote-selected(); }
             view(path)          => { root.sftp-view(path); }
             edit(path)          => { root.sftp-edit(path); }
             open-external(path) => { root.sftp-open-external(path); }

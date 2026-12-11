@@ -95,6 +95,14 @@
                               Source="$(var.CargoTargetBinDir)\meatshell.exe"
                               KeyPath="yes"/>
                     </Component>
+                    <!-- The remote desktop's H.264 decoder, loaded at runtime
+                         from the folder the executable lives in. -->
+                    <Component Id="OpenH264" Guid="*">
+                        <File Id="openh264Dll"
+                              Name="openh264.dll"
+                              Source="$(var.CargoTargetBinDir)\openh264.dll"
+                              KeyPath="yes"/>
+                    </Component>
                     <Component Id="ThirdPartyNotices" Guid="*">
                         <File Id="thirdPartyNoticesFile"
                               Name="THIRD_PARTY_NOTICES.md"
@@ -151,6 +159,7 @@
 
         <Feature Id="MainProgram" Title="meatshell" Level="1">
             <ComponentRef Id="MainExecutable"/>
+            <ComponentRef Id="OpenH264"/>
             <ComponentRef Id="ThirdPartyNotices"/>
             <ComponentRef Id="InstallLocationRegistry"/>
             <ComponentRef Id="ApplicationShortcut"/>

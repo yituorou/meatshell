@@ -1,12 +1,16 @@
 /// One process row sampled from the remote `ps` (#23). CPU/mem are percentages
-/// as reported by `ps` (pcpu/pmem); `command` is the (width-truncated) args.
+/// as reported by `ps` (pcpu/pmem); `mem_mb` is the resident set size converted
+/// to MiB. `command` is the (width-truncated) args; `ports` lists the listening
+/// TCP/UDP ports owned by the process (best-effort, used by the search box).
 #[derive(Debug, Clone)]
 pub struct ProcInfo {
     pub pid: u32,
     pub user: String,
     pub cpu: f32,
     pub mem: f32,
+    pub mem_mb: f32,
     pub command: String,
+    pub ports: Vec<u16>,
 }
 
 /// One GPU sample from the dedicated `nvidia-smi` channel.

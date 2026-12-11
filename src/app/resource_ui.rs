@@ -154,20 +154,50 @@ pub(super) fn process_needs_root(current_user: &str, process_user: &str) -> bool
     current_user != "root" && process_user != current_user
 }
 
-pub(super) fn proc_rows(procs: &[ProcInfo], current_user: &str, tab_id: &str) -> Vec<ProcRow> {
+pub(super) fn proc_rows(
+    procs: &[ProcInfo],
+    current_user: &str,
+    tab_id: &str,
+    query: &str,
+) -> Vec<ProcRow> {
+    // Multiple searches are separated by commas and ORed together, so
+    // "mysql, nginx, 3306" shows processes matching any of the three.
+    let terms: Vec<String> = query
+        .split(',')
+        .map(|term| term.trim().to_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect();
     procs
         .iter()
+        .filter(|p| proc_matches(p, &terms))
         .map(|p| ProcRow {
             tab_id: tab_id.into(),
             pid: p.pid.to_string().into(),
             user: p.user.clone().into(),
             cpu: format!("{:.1}", p.cpu).into(),
             mem: format!("{:.1}", p.mem).into(),
+            mem_mb: format!("{:.1}", p.mem_mb).into(),
             command: p.command.clone().into(),
             cpu_frac: (p.cpu / 100.0).clamp(0.0, 1.0),
             own_process: !process_needs_root(current_user, &p.user),
         })
         .collect()
+}
+
+/// Fuzzy process filter: case-insensitive substring over the command (app
+/// name), plus PID and listening port. Any term may match; no terms keeps every
+/// row.
+fn proc_matches(process: &ProcInfo, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let pid = process.pid.to_string();
+    let command = process.command.to_lowercase();
+    terms.iter().any(|term| {
+        pid.contains(term)
+            || command.contains(term)
+            || process.ports.iter().any(|port| port.to_string().contains(term))
+    })
 }
 
 #[cfg(test)]

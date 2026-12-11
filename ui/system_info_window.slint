@@ -210,7 +210,25 @@ export component SystemInfoWindow inherits Window {
     min-height: 520px;
     preferred-width: 1160px;
     preferred-height: 760px;
-    background: Theme.window-base;
+    // Frameless platforms reserve a transparent margin for the same cast
+    // shadow the process window uses; macOS keeps its native frame + shadow.
+    property <length> shadow-pad: root.custom-titlebar ? 16px : 0px;
+    background: root.custom-titlebar ? transparent : Theme.window-base;
+
+    // One rounded surface carrying the whole window (matches ProcWindow).
+    Rectangle {
+        x: root.shadow-pad;
+        y: root.shadow-pad;
+        width: parent.width - 2 * root.shadow-pad;
+        height: parent.height - 2 * root.shadow-pad;
+        background: Theme.window-base;
+        border-radius: root.custom-titlebar ? Theme.radius-md : 0px;
+        border-width: root.custom-titlebar ? 1px : 0px;
+        border-color: Theme.border-strong;
+        clip: root.custom-titlebar;
+        drop-shadow-blur: root.custom-titlebar ? 14px : 0px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: Theme.dark ? #000000b8 : #00000042;
 
     if Theme.wallpaper-active : Image {
         width: parent.width;
@@ -228,6 +246,8 @@ export component SystemInfoWindow inherits Window {
     Rectangle { width: parent.width; height: parent.height; background: Theme.bg-root.with-alpha(0.92); }
 
     ModalScope {
+        width: parent.width;
+        height: parent.height;
         active: true;
         is-mac: root.is-mac;
         cancel-requested => { root.close-window(); }
@@ -266,12 +286,22 @@ export component SystemInfoWindow inherits Window {
             HorizontalLayout {
                 padding-left: 12px;
                 spacing: 8px;
-                Image { source: @image-url("../assets/icon.png"); width: 16px; height: 16px; vertical-alignment: center; }
-                Text {
-                    text: @tr("System information") + (root.host != "" ? "  -  " + root.host : "");
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-sm;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../assets/icon.png");
+                        width: 16px;
+                        height: 16px;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: @tr("System information") + (root.host != "" ? "  -  " + root.host : "");
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
@@ -366,11 +396,13 @@ export component SystemInfoWindow inherits Window {
             }
         }
     }
+    }  // ModalScope
+    }  // surface
 
     if root.custom-titlebar : Rectangle {
         width: 16px; height: 16px;
-        x: root.width - self.width;
-        y: root.height - self.height;
+        x: root.width - self.width - root.shadow-pad;
+        y: root.height - self.height - root.shadow-pad;
         TouchArea {
             mouse-cursor: nwse-resize;
             pointer-event(e) => {
@@ -382,6 +414,5 @@ export component SystemInfoWindow inherits Window {
         Rectangle { x: parent.width - 5px; y: parent.height - 5px; width: 2px; height: 2px; background: Theme.text-muted; }
         Rectangle { x: parent.width - 9px; y: parent.height - 5px; width: 2px; height: 2px; background: Theme.text-muted; }
         Rectangle { x: parent.width - 5px; y: parent.height - 9px; width: 2px; height: 2px; background: Theme.text-muted; }
-    }
     }
 }

@@ -348,6 +348,15 @@ msgstr "Command"
 msgid "No processes"
 msgstr "No processes"
 
+msgid "No matching processes"
+msgstr "No matching processes"
+
+msgid "Search name, PID or port (comma separated)…"
+msgstr "Search name, PID or port (comma separated)…"
+
+msgid "MEM (MB)"
+msgstr "MEM (MB)"
+
 msgid "Quick"
 msgstr "Quick"
 

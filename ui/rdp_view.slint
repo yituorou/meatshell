@@ -26,15 +26,24 @@ export struct RdpTabState {
     desk-y: int,
     desk-width: int,
     desk-height: int,
+    // Who draws the pointer, and what it looks like. The far side sends either
+    // a bitmap to draw at the mouse position or "use your own default pointer";
+    // the tab draws whichever it was told, because a pointer composited into
+    // the frame could only move when the desktop repainted (#625).
+    // 0 hidden, 1 bitmap, 2 system arrow.
+    pointer-kind: int,
+    pointer-image: image,
+    pointer-w: int,
+    pointer-h: int,
+    // Where the arrow's tip sits inside that bitmap, in remote pixels.
+    pointer-hot-x: int,
+    pointer-hot-y: int,
 }
 
 export component RdpView inherits Rectangle {
     in property <RdpTabState> info;
     callback reconnect();
     callback disconnect();
-    // Escape hatch for a server this client cannot handle: the system client
-    // then opens the desktop in its own window.
-    callback open-external();
     // Pointer and keyboard, already in remote-desktop coordinates.
     callback pointer-moved(int, int, int);      // x, y, button mask
     callback pointer-pressed(int, int, int);    // x, y, button mask
@@ -54,6 +63,10 @@ export component RdpView inherits Rectangle {
     // `width` directly does not.
     out property <length> pane-width: self.width;
     out property <length> pane-height: self.height;
+
+    // Whether the tab is showing the system arrow. Its own pointer bitmap and
+    // a hidden pointer both mean the OS cursor has to stay out of the way.
+    out property <bool> system-cursor: info.pointer-kind == 2;
 
     init => { root.report-size(); }
     changed pane-width => { root.report-size(); }
@@ -154,11 +167,10 @@ export component RdpView inherits Rectangle {
             area := TouchArea {
                 width: parent.width;
                 height: parent.height;
-                // The client draws the remote pointer into the frame, at the
-                // remote position and scaled with it. Keeping the system arrow
-                // as well would show two cursors that drift apart once the
-                // desktop is scaled.
-                mouse-cursor: none;
+                // Exactly one cursor on screen: the system arrow when the far
+                // side asked for it, nothing while the tab paints the pointer
+                // itself, nothing while the desktop hid it (#625).
+                mouse-cursor: root.system-cursor ? MouseCursor.default : MouseCursor.none;
 
                 // The pane shows the desktop at one uniform scale, cropped to
                 // fit; the click has to undo both the crop and the frame's own
@@ -217,6 +229,22 @@ export component RdpView inherits Rectangle {
                     }
                     return 0;
                 }
+            }
+
+            // The far side's pointer, drawn here rather than inside the frame.
+            // The tab knows where the mouse is, so the pointer is under it on
+            // the very next frame instead of waiting for the desktop to
+            // repaint — which is what "the mouse almost cannot move" was: the
+            // pointer only travelled when the far side happened to redraw
+            // (#625). Anchored by its hotspot, and scaled with the desktop, so
+            // it stays on the pixel the click lands on.
+            if info.pointer-kind == 1 && info.pointer-w > 0
+               && (area.has-hover || area.pressed) : Image {
+                source: info.pointer-image;
+                width: (info.pointer-w * root.cover-scale) * 1px;
+                height: (info.pointer-h * root.cover-scale) * 1px;
+                x: area.mouse-x - (info.pointer-hot-x * root.cover-scale) * 1px;
+                y: area.mouse-y - (info.pointer-hot-y * root.cover-scale) * 1px;
             }
 
             // Pinch — a trackpad here, two fingers on a touch screen — zooms
@@ -370,11 +398,6 @@ export component RdpView inherits Rectangle {
                     width: 96px;
                     text: @tr("Disconnect");
                     clicked => { root.disconnect(); }
-                }
-                if info.state != 0 : GhostButton {
-                    width: 132px;
-                    text: @tr("Open in system client");
-                    clicked => { root.open-external(); }
                 }
             }
 

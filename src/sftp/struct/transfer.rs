@@ -69,6 +69,23 @@ pub enum SftpCommand {
         target: UnboundedSender<SftpCommand>,
         target_dir: String,
     },
+    /// Copy remote entries into another folder of the *same* session (#611):
+    /// a paste of remote paths that were copied in this session. Going through
+    /// the same staging + upload path as `CopyTo` means folders work too, and
+    /// `KeepBoth` makes a paste next to the original a duplicate (`a (1).txt`)
+    /// instead of an overwrite.
+    CopyWithin {
+        remotes: Vec<String>,
+        target_dir: String,
+    },
+    /// Move remote entries into a folder of the same session (#611): a row
+    /// dragged onto a folder. `rename` is the move primitive; a destination
+    /// that already exists is refused rather than overwritten, because SFTP
+    /// servers disagree on whether `rename` may clobber.
+    MoveInto {
+        paths: Vec<String>,
+        dir: String,
+    },
     /// Delete a remote file (falls back to removing an empty directory).
     Delete(String),
     /// Download a file to a temp dir and open it with the OS default app
