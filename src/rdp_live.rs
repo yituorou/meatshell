@@ -18,9 +18,14 @@ use std::sync::{Arc, Mutex};
 
 use ironrdp_blocking::Framed;
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
-use ironrdp_connector::{ClientConnector, ConnectionResult, Credentials, Sequence as _, State as _, Written};
+use ironrdp_connector::{
+    ClientConnector, ConnectionResult, ConnectorErrorKind, Credentials, Sequence as _, State as _,
+    Written,
+};
 use ironrdp_pdu::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+use ironrdp_egfx::pdu::CapabilitySet;
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_pdu::geometry::{InclusiveRectangle, Rectangle as _};
@@ -436,8 +441,9 @@ fn session_loop(
                 let mut buffer = WriteBuf::new();
                 let written = sequence.step(input, None, &mut buffer).map_err(|error| {
                     format!(
-                        "{}: {error}",
-                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop")
+                        "{}: {}",
+                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop"),
+                        error.report()
                     )
                 })?;
                 if let Written::Size(_) = written {
@@ -454,8 +460,9 @@ fn session_loop(
                 let mut buffer = WriteBuf::new();
                 let written = sequence.step(&[], None, &mut buffer).map_err(|error| {
                     format!(
-                        "{}: {error}",
-                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop")
+                        "{}: {}",
+                        t("无法重新协商远程桌面", "cannot renegotiate the remote desktop"),
+                        error.report()
                     )
                 })?;
                 if let Written::Size(_) = written {
@@ -498,7 +505,13 @@ fn session_loop(
 
         let outputs = stage
             .process(&mut image, action, &payload, None)
-            .map_err(|error| format!("{}: {error:?}", t("无法解析远程画面", "cannot decode the remote screen")))?;
+            .map_err(|error| {
+                format!(
+                    "{}: {}",
+                    t("无法解析远程画面", "cannot decode the remote screen"),
+                    error.report()
+                )
+            })?;
 
         let mut terminated = false;
         for output in &outputs {
@@ -566,7 +579,11 @@ fn ask_for_size(
         return Ok(false);
     };
     let bytes = encoded.map_err(|error| {
-        format!("{}: {error}", t("无法调整远程桌面大小", "cannot resize the remote desktop"))
+        format!(
+            "{}: {}",
+            t("无法调整远程桌面大小", "cannot resize the remote desktop"),
+            error.report()
+        )
     })?;
     framed.write_all(&bytes).map_err(write_error)?;
     meter.sent(bytes.len());
@@ -903,7 +920,13 @@ fn connector_config(config: &Config) -> ironrdp_connector::Config {
         // straight alpha, which is what the renderer wants.
         pointer_software_rendering: false,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        // Advertised for the graphics pipeline registered in `handshake`. A
+        // server only routes the desktop to EGFX after reading this flag from
+        // the client core data; the channel alone is not enough, and without
+        // the flag the far side keeps repainting in raw bitmap rectangles. The
+        // two must be turned on together — the flag with no handler leaves the
+        // desktop blank.
+        support_dyn_vc_gfx_protocol: true,
     }
 }
 
@@ -949,11 +972,25 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
     // whenever the window has another shape. It rides on the dynamic channel
     // multiplexer, which has to be registered as a static channel of its own.
     let dynamic = DrdynvcClient::new()
-        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+        // The graphics pipeline, which is what the system client uses too. The
+        // classic path repaints the desktop as raw pixel rectangles: dragging a
+        // window or scrolling a page then crawls, because every repaint travels
+        // in full. EGFX lets the far side send coded tiles instead — the same
+        // codec family mstsc picks — and the decoder writes into the very same
+        // buffer, so everything above this line is unchanged.
+        .with_dynamic_channel(GraphicsPipelineClient::new(
+            Box::new(GraphicsPipeline),
+            // No H.264 decoder in this build, so the capability sets that imply
+            // AVC are filtered out and the server picks RemoteFX — the codec
+            // behind ordinary desktop work. A video would want the decoder, and
+            // that means compiling OpenH264.
+            None,
+        ));
     let mut connector = ClientConnector::new(connector_config(config), client_addr)
         .with_static_channel(dynamic);
     let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector)
-        .map_err(|error| format!("{}: {error}", t("握手失败", "the handshake failed")))?;
+        .map_err(|error| format!("{}: {}", t("握手失败", "the handshake failed"), error.report()))?;
 
     let stream = framed.into_inner_no_leftover();
     let (stream, server_public_key) = upgrade_tls(stream, &config.host)?;
@@ -970,14 +1007,62 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
         server_public_key,
         None,
     )
-    .map_err(|error| format!("{}: {error}", t("登录远程桌面失败", "logging on to the remote desktop failed")))?
+    .map_err(|error| logon_failure(&error, config))?
     .into_connected()
-    .map_err(|error| format!("{}: {error}", t("服务器要求重定向", "the server asked for a redirection")))?;
+    .map_err(|error| {
+        format!(
+            "{}: {}",
+            t("服务器要求重定向", "the server asked for a redirection"),
+            error.report()
+        )
+    })?;
 
     // From here on the worker polls: short reads, then look for input.
     let _ = ctl.set_read_timeout(Some(READ_TIMEOUT));
 
     Ok((result, framed))
+}
+
+/// Why a logon failed, in words the card can act on.
+///
+/// IronRDP's `Display` stops at the stage — `[CredSSP] CredSSP` — and keeps the
+/// actual cause (a refused password, a certificate the server will not accept,
+/// an account that may not log on here) in the source chain, which `{error}`
+/// never reaches. `report()` walks it, so the card says what went wrong instead
+/// of naming the same stage twice and leaving the user with nothing to try.
+fn logon_failure(error: &ironrdp_connector::ConnectorError, config: &Config) -> String {
+    let prefix = t(
+        "登录远程桌面失败",
+        "logging on to the remote desktop failed",
+    );
+    // CredSSP has nothing to present for an empty user name, so the far side
+    // never shows its own login form and the attempt dies before anything can
+    // be read back. Point at the setting that is missing instead of relaying
+    // that bare rejection.
+    if config.user.trim().is_empty() && matches!(error.kind(), ConnectorErrorKind::Credssp(_)) {
+        return format!(
+            "{prefix}: {}",
+            t(
+                "会话没有填写用户名，而服务端要求先登录（NLA）",
+                "the session has no user name, and the server requires a logon first (NLA)"
+            )
+        );
+    }
+    format!("{prefix}: {}", error.report())
+}
+
+/// What the tab hears from the far side's graphics pipeline.
+///
+/// The compositor paints the decoded tiles itself, so there is nothing to do
+/// here but record which capability set the server settled on: that one line is
+/// the difference between "the desktop is coded" and "the desktop is raw
+/// pixels", and it is the first thing to look at if a session still crawls.
+struct GraphicsPipeline;
+
+impl GraphicsPipelineHandler for GraphicsPipeline {
+    fn on_capabilities_confirmed(&mut self, capabilities: &CapabilitySet) {
+        tracing::info!("rdp: graphics pipeline negotiated {capabilities:?}");
+    }
 }
 
 fn upgrade_tls(
@@ -1332,5 +1417,60 @@ mod tests {
         // Everything else is a picture update, not a statement about the
         // pointer: it must not repaint the cursor on every frame.
         assert!(pointer_change(&ActiveStageOutput::ResponseFrame(Vec::new())).is_none());
+    }
+
+    fn config_for(user: &str) -> Config {
+        Config {
+            host: "10.0.0.2".to_owned(),
+            port: 3389,
+            user: user.to_owned(),
+            domain: String::new(),
+            password: String::new(),
+            width: 1280,
+            height: 720,
+        }
+    }
+
+    /// Registering the graphics pipeline is only half of it: a server reads
+    /// `RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL` from the client core data and
+    /// routes nothing to the channel without it. Left at the default `false`
+    /// the pipeline sits idle and the desktop goes on arriving as raw bitmap
+    /// rectangles — the session looks exactly as slow as before, with no error
+    /// anywhere to say why.
+    #[test]
+    fn the_session_advertises_the_graphics_pipeline_it_handles() {
+        assert!(
+            connector_config(&config_for("alice")).support_dyn_vc_gfx_protocol,
+            "the graphics pipeline is registered but never advertised"
+        );
+    }
+
+    /// `[CredSSP] CredSSP` is what a failed logon used to say on the card: the
+    /// stage named twice and the reason — a refused password, a certificate the
+    /// server will not accept — left in the source chain, where `{error}` never
+    /// reaches. A user cannot act on that, so the cause has to travel with it.
+    #[test]
+    fn a_failed_logon_carries_its_cause_into_the_card() {
+        let error = ironrdp_connector::ConnectorError::new("test", ConnectorErrorKind::General);
+        let message = logon_failure(&error, &config_for("alice"));
+
+        assert!(
+            message.contains("general error"),
+            "the card lost the cause and named the stage instead: {message}"
+        );
+    }
+
+    /// A logon that failed before CredSSP has nothing to do with an empty user
+    /// name — a missing host, a refused certificate — and must not be blamed on
+    /// the session settings.
+    #[test]
+    fn an_empty_user_name_is_only_blamed_when_credssp_is_what_failed() {
+        let error = ironrdp_connector::ConnectorError::new("test", ConnectorErrorKind::General);
+        let message = logon_failure(&error, &config_for(""));
+
+        assert!(
+            message.contains("general error"),
+            "a failure that never reached the logon was reported as a missing user name: {message}"
+        );
     }
 }

@@ -159,6 +159,11 @@ ironrdp-connector = "0.12"
 # staying at whatever resolution the connection was opened with.
 ironrdp-displaycontrol = "0.10"
 ironrdp-dvc = "0.10"
+# Graphics Pipeline Extension: the codec path the system client uses. Without
+# it a Windows server repaints the desktop as classic bitmap updates, one
+# rectangle of raw pixels at a time, which is why dragging a window or
+# scrolling a page looked like a slideshow next to mstsc.
+ironrdp-egfx = "0.5"
 ironrdp-graphics = "0.11"
 ironrdp-pdu = "0.11"
 ironrdp-session = "0.13"
