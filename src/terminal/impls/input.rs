@@ -632,4 +632,19 @@ mod mouse_encoding_tests {
         assert_eq!(mouse_report_code(2, 0, Mode::Press), None);
         assert_eq!(mouse_report_code(0, 0, Mode::None), None);
     }
+
+    #[test]
+    fn right_click_reaches_mouse_tracking_programs() {
+        // #603: Herdr (?1000/?1002 + ?1006) never saw a right-click, because
+        // the view opened its own menu instead. Press and release both go out.
+        use vt100::MouseProtocolMode as Mode;
+        let (btn, release) = mouse_report_code(0, 2, Mode::ButtonMotion).unwrap();
+        let bytes = encode_mouse_event(btn, release, 4, 2, 80, 24, vt100::MouseProtocolEncoding::Sgr);
+        assert_eq!(bytes, b"\x1b[<2;5;3M");
+        let (btn, release) = mouse_report_code(1, 2, Mode::ButtonMotion).unwrap();
+        let bytes = encode_mouse_event(btn, release, 4, 2, 80, 24, vt100::MouseProtocolEncoding::Sgr);
+        assert_eq!(bytes, b"\x1b[<2;5;3m");
+        // A middle press is button 1.
+        assert_eq!(mouse_report_code(0, 1, Mode::PressRelease), Some((1, false)));
+    }
 }

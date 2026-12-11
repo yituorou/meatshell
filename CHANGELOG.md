@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **修复远程程序开启鼠标上报后右键、中键不会转发的问题（#603）。** 远程 TUI 开启鼠标上报（`?1000` / `?1002` / `?1003`）时，之前只有左键会转发：右键总是弹出 MeatShell 自己的菜单（或按设置执行右键复制 / 粘贴），中键总是执行粘贴，所以 Herdr 等程序收不到右键。现在右键和中键的按下、松开都会按程序要求的编码发给远程，按住右键 / 中键拖动也会报告实际按住的键（`34` / `33`）。需要本地菜单时按 Shift+右键，与 xterm 一致；程序未开启鼠标上报时行为不变。
+- **Fix right and middle clicks never reaching programs that track the mouse (#603).** With mouse reporting on (`?1000` / `?1002` / `?1003`) only the left button was forwarded: a right-click always opened MeatShell's own menu (or the opt-in right-click copy / paste) and a middle-click always pasted, so Herdr and similar TUIs never saw a right-click. Right and middle presses and releases now go to the remote in the encoding it asked for, and a right / middle drag reports the button actually held (`34` / `33`). Shift+right-click still opens the local menu, as in xterm; nothing changes when the program has not turned mouse reporting on.
+
 
 ## [0.8.7] - 2026-12-07
 

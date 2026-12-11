@@ -595,6 +595,10 @@ export component TerminalView inherits Rectangle {
     // remote saw `0 … 32 …` and never the release (`m` in SGR), so micro could
     // not finish a drag selection and Pi could not complete a click (#615).
     property <bool> mouse-forwarded: false;
+    // Right / middle presses forwarded to a mouse-tracking program, so each
+    // gets its release and a drag reports the button actually held (#603).
+    property <bool> mouse-forwarded-right: false;
+    property <bool> mouse-forwarded-middle: false;
     property <length> mouse-press-x: 0px;
     property <length> mouse-press-y: 0px;
     // Auto-scroll direction while drag-selecting past the visible edge.
@@ -895,13 +899,29 @@ export component TerminalView inherits Rectangle {
                                     // Any button press re-takes keyboard focus.
                                     ime-input.focus();
                                     if (ev.button == PointerEventButton.right) {
-                                        if root.right-click-copy && !ev.modifiers.shift {
+                                        if (root.mouse-tracked && !ev.modifiers.shift) {
+                                            // Mouse-tracking TUI (Herdr, mc, vim with mouse=a): the right
+                                            // button is the program's, not ours (#603). Shift+right-click
+                                            // still opens our menu, as in xterm.
+                                            root.mouse-forwarded-right = true;
+                                            root.terminal-mouse(0, 2,
+                                                floor(self.mouse-y / root.cell-h),
+                                                floor(self.mouse-x / root.cell-w));
+                                        } else if root.right-click-copy && !ev.modifiers.shift {
                                             if !root.right-click-copy-selection() { root.paste-from-clipboard(); }
                                         } else {
                                             root.ctx-x = self.mouse-x;
                                             root.ctx-y = self.mouse-y;
                                             ctx-menu.show();
                                         }
+                                    } else if (ev.button == PointerEventButton.middle
+                                            && root.mouse-tracked && !ev.modifiers.shift) {
+                                        // Same for the middle button: the program gets it instead of
+                                        // our middle-click paste (#603).
+                                        root.mouse-forwarded-middle = true;
+                                        root.terminal-mouse(0, 1,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
                                     } else if (ev.button == PointerEventButton.left
                                             && root.mouse-tracked && !ev.modifiers.shift) {
                                         root.mouse-press-pending = true;
@@ -916,7 +936,17 @@ export component TerminalView inherits Rectangle {
                                             ev.modifiers.shift);
                                     }
                                 } else if (ev.kind == PointerEventKind.up) {
-                                    if (root.extra-paste-shortcuts-enabled && ev.button == PointerEventButton.middle) {
+                                    if (ev.button == PointerEventButton.right && root.mouse-forwarded-right) {
+                                        root.mouse-forwarded-right = false;
+                                        root.terminal-mouse(1, 2,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
+                                    } else if (ev.button == PointerEventButton.middle && root.mouse-forwarded-middle) {
+                                        root.mouse-forwarded-middle = false;
+                                        root.terminal-mouse(1, 1,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
+                                    } else if (root.extra-paste-shortcuts-enabled && ev.button == PointerEventButton.middle) {
                                         root.paste-from-clipboard();
                                         ime-input.focus();
                                     } else if (ev.button == PointerEventButton.left
@@ -982,8 +1012,10 @@ export component TerminalView inherits Rectangle {
                                             root.autoscroll-dir = 0;
                                         }
                                     }
-                                } else if (root.mouse-tracked && self.pressed) {
-                                    root.terminal-mouse(2, 0,
+                                } else if (root.mouse-tracked
+                                        && (self.pressed || root.mouse-forwarded-right
+                                            || root.mouse-forwarded-middle)) {
+                                    root.terminal-mouse(2, self.pressed ? 0 : (root.mouse-forwarded-middle ? 1 : 2),
                                         floor(self.mouse-y / root.cell-h),
                                         floor(self.mouse-x / root.cell-w));
                                 }
@@ -1150,13 +1182,29 @@ export component TerminalView inherits Rectangle {
                                 if (ev.kind == PointerEventKind.down) {
                                     ime-input.focus();
                                     if (ev.button == PointerEventButton.right) {
-                                        if root.right-click-copy && !ev.modifiers.shift {
+                                        if (root.mouse-tracked && !ev.modifiers.shift) {
+                                            // Mouse-tracking TUI (Herdr, mc, vim with mouse=a): the right
+                                            // button is the program's, not ours (#603). Shift+right-click
+                                            // still opens our menu, as in xterm.
+                                            root.mouse-forwarded-right = true;
+                                            root.terminal-mouse(0, 2,
+                                                floor(self.mouse-y / root.cell-h),
+                                                floor(self.mouse-x / root.cell-w));
+                                        } else if root.right-click-copy && !ev.modifiers.shift {
                                             if !root.right-click-copy-selection() { root.paste-from-clipboard(); }
                                         } else {
                                             root.ctx-x = self.mouse-x;
                                             root.ctx-y = self.mouse-y;
                                             ctx-menu.show();
                                         }
+                                    } else if (ev.button == PointerEventButton.middle
+                                            && root.mouse-tracked && !ev.modifiers.shift) {
+                                        // Same for the middle button: the program gets it instead of
+                                        // our middle-click paste (#603).
+                                        root.mouse-forwarded-middle = true;
+                                        root.terminal-mouse(0, 1,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
                                     } else if (ev.button == PointerEventButton.left
                                             && root.mouse-tracked && !ev.modifiers.shift) {
                                         // Mouse-tracking TUI (btop/htop/mc): forward the
@@ -1180,7 +1228,17 @@ export component TerminalView inherits Rectangle {
                                             ev.modifiers.shift);
                                     }
                                 } else if (ev.kind == PointerEventKind.up) {
-                                    if (root.extra-paste-shortcuts-enabled && ev.button == PointerEventButton.middle) {
+                                    if (ev.button == PointerEventButton.right && root.mouse-forwarded-right) {
+                                        root.mouse-forwarded-right = false;
+                                        root.terminal-mouse(1, 2,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
+                                    } else if (ev.button == PointerEventButton.middle && root.mouse-forwarded-middle) {
+                                        root.mouse-forwarded-middle = false;
+                                        root.terminal-mouse(1, 1,
+                                            floor(self.mouse-y / root.cell-h),
+                                            floor(self.mouse-x / root.cell-w));
+                                    } else if (root.extra-paste-shortcuts-enabled && ev.button == PointerEventButton.middle) {
                                         root.paste-from-clipboard();
                                         ime-input.focus();
                                     } else if (ev.button == PointerEventButton.left
@@ -1244,10 +1302,12 @@ export component TerminalView inherits Rectangle {
                                             root.autoscroll-dir = 0;
                                         }
                                     }
-                                } else if (root.mouse-tracked && self.pressed) {
+                                } else if (root.mouse-tracked
+                                        && (self.pressed || root.mouse-forwarded-right
+                                            || root.mouse-forwarded-middle)) {
                                     // Drag-motion while a button is held → forward to the
                                     // remote so btop/htop graphs/hover regions track it.
-                                    root.terminal-mouse(2, 0,
+                                    root.terminal-mouse(2, self.pressed ? 0 : (root.mouse-forwarded-middle ? 1 : 2),
                                         floor(self.mouse-y / root.cell-h),
                                         floor(self.mouse-x / root.cell-w));
                                 }
