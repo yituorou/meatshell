@@ -130,15 +130,6 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
         });
     }
     {
-        let weak = window.as_weak();
-        let host = host.clone();
-        window.on_rdp_external(move |tab_id: SharedString| {
-            if let Some(w) = weak.upgrade() {
-                open_external(&w, &host, tab_id.as_str());
-            }
-        });
-    }
-    {
         let host = host.clone();
         let held = held.clone();
         window.on_rdp_pointer_moved(move |tab_id: SharedString, x: i32, y: i32, _buttons: i32| {
@@ -670,12 +661,29 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
     let sink_host = host.clone();
     let sink_tab = tab_id.to_string();
     let sink_frame = frame.clone();
+    // One publish at a time. The worker announces a frame as often as the far
+    // side finishes a repaint, which during a drag or a scroll is far more
+    // often than the window redraws; each announcement costs a full-frame copy
+    // and a texture upload, and queueing them up turns a fast desktop into a
+    // lagging one that is showing stale pictures. The pixels are read when the
+    // publish runs, so a skipped announcement loses nothing: the next one
+    // carries everything that changed in the meantime.
+    let publish_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sink_in_flight = publish_in_flight.clone();
     let session_thread = rdp_live::connect(config, frame, move |event| {
+        if matches!(event, rdp_live::Event::Frame) && !claim_publish(&sink_in_flight) {
+            return;
+        }
         let weak = weak.clone();
         let host = sink_host.clone();
         let tab_id = sink_tab.clone();
         let frame = sink_frame.clone();
+        // Held until the closure is done — including the paths that give up
+        // because the window or the tab is gone — so a dropped publish can
+        // never leave the slot taken and freeze the picture.
+        let claim = PublishClaim::of(&event, &sink_in_flight);
         let _ = slint::invoke_from_event_loop(move || {
+            let _claim = claim;
             let Some(win) = weak.upgrade() else { return };
             if !current_generation(&host, &tab_id, generation) {
                 return;
@@ -881,6 +889,44 @@ fn publish_frame(win: &AppWindow, tab_id: &str, frame: &Arc<Mutex<Frame>>) {
         row.desk_width = desktop.map_or(0, |(_, _, w, _)| w as i32);
         row.desk_height = desktop.map_or(0, |(_, _, _, h)| h as i32);
     });
+}
+
+/// Take the frame-publish slot, or report that a publish is already in flight.
+///
+/// A frame announcement is a request to *show the current buffer*, not a
+/// picture of its own, so while one is queued the next ones are redundant: by
+/// the time the queued publish runs, the buffer holds whatever the skipped
+/// announcements would have shown, and later changes come with the one after.
+pub(super) fn claim_publish(slot: &std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::Ordering;
+    slot.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Holds the frame-publish slot for as long as the publish is alive.
+///
+/// Released on every way out — including the paths that give up because the
+/// window or the tab has gone — so a dropped publish cannot leave the slot
+/// taken and freeze the picture.
+struct PublishClaim(Option<Arc<std::sync::atomic::AtomicBool>>);
+
+impl PublishClaim {
+    /// Only a frame announcement takes the slot; every other event has nothing
+    /// to give back.
+    fn of(event: &rdp_live::Event, slot: &Arc<std::sync::atomic::AtomicBool>) -> Self {
+        match event {
+            rdp_live::Event::Frame => Self(Some(slot.clone())),
+            _ => Self(None),
+        }
+    }
+}
+
+impl Drop for PublishClaim {
+    fn drop(&mut self) {
+        if let Some(slot) = &self.0 {
+            slot.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 /// Forget where the desktop sat in the frame: a new session, or a frame of a
@@ -1148,28 +1194,6 @@ fn live_config(session: &Session, pane: Option<(u16, u16)>) -> Result<rdp_live::
             .map_or(session.rdp_height, |(_, height)| height)
             .max(crate::rdp::MIN_DESKTOP_SIDE),
     })
-}
-
-/// Open the session in the system client instead — the desktop then lives in
-/// that client's own window, which is why this is opt-in.
-fn open_external(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
-    let Some(session) = lock(host).sessions.get(tab_id).cloned() else {
-        return;
-    };
-    match crate::rdp::spawn(&session) {
-        Ok(_client) => {
-            // The child is deliberately not tracked: it belongs to the user now,
-            // and closing this tab must not kill a window they opened here.
-            update_row(win, tab_id, |row| {
-                row.detail = t(
-                    "已在系统远程桌面客户端中打开",
-                    "Opened in the system remote desktop client",
-                )
-                .into();
-            });
-        }
-        Err(message) => fail(win, tab_id, message),
-    }
 }
 
 /// Card rows live in `AppWindow.rdp-tabs`; drawn by `ui/rdp_view.slint`.

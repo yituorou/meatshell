@@ -129,6 +129,14 @@ open /Applications/meatshell.app
 cargo run --release
 ```
 
+从源码运行时，内嵌远程桌面要解码 H.264 还需要一个 OpenH264 共享库（安装包已经带了）。放到可执行文件旁边即可，或者用脚本按平台抓取并校验 Cisco 官方发布件：
+
+```bash
+./scripts/fetch_openh264.sh macos aarch64 target/release/libopenh264.dylib   # 平台/架构见脚本开头
+```
+
+没有这个库也能连远程桌面，只是退回 RemoteFX 编码。
+
 首次启动会在 `%APPDATA%/meatshell/sessions.json` 建立空的会话库。点击右上
 角 **“＋ 新建会话”** 添加第一台服务器。
 

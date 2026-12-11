@@ -70,6 +70,9 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 meatshell /app/bin/meatshell
+      # H.264 for the remote desktop's graphics pipeline; src/rdp_h264.rs looks
+      # in /app/lib for it. Cisco's binary, for the patent coverage.
+      - install -Dm644 libopenh264.so.8 /app/lib/libopenh264.so.8
       - install -Dm644 io.github.yituorou.meatshell.desktop /app/share/applications/io.github.yituorou.meatshell.desktop
       - install -Dm644 io.github.yituorou.meatshell.metainfo.xml /app/share/metainfo/io.github.yituorou.meatshell.metainfo.xml
       - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/io.github.yituorou.meatshell.png
@@ -78,6 +81,8 @@ modules:
       - type: file
         path: ../../target/x86_64-unknown-linux-gnu/release/meatshell
         dest-filename: meatshell
+      - type: file
+        path: ../../target/x86_64-unknown-linux-gnu/release/libopenh264.so.8
       - type: file
         path: io.github.yituorou.meatshell.desktop
       - type: file

@@ -44,9 +44,6 @@ export component RdpView inherits Rectangle {
     in property <RdpTabState> info;
     callback reconnect();
     callback disconnect();
-    // Escape hatch for a server this client cannot handle: the system client
-    // then opens the desktop in its own window.
-    callback open-external();
     // Pointer and keyboard, already in remote-desktop coordinates.
     callback pointer-moved(int, int, int);      // x, y, button mask
     callback pointer-pressed(int, int, int);    // x, y, button mask
@@ -401,11 +398,6 @@ export component RdpView inherits Rectangle {
                     width: 96px;
                     text: @tr("Disconnect");
                     clicked => { root.disconnect(); }
-                }
-                if info.state != 0 : GhostButton {
-                    width: 132px;
-                    text: @tr("Open in system client");
-                    clicked => { root.open-external(); }
                 }
             }
 

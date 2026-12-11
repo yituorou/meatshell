@@ -1299,7 +1299,6 @@ export component AppWindow inherits Window {
     in property <[RdpTabState]> rdp-tabs;
     callback rdp-reconnect(string /* tab-id */);
     callback rdp-disconnect(string /* tab-id */);
-    callback rdp-external(string /* tab-id */);
     callback rdp-pointer-moved(string, int /* x */, int /* y */, int /* buttons */);
     callback rdp-pointer-pressed(string, int, int, int);
     callback rdp-pointer-released(string, int, int, int);
@@ -3017,7 +3016,6 @@ export component AppWindow inherits Window {
                         info: rdp;
                         reconnect => { root.rdp-reconnect(rdp.id); }
                         disconnect => { root.rdp-disconnect(rdp.id); }
-                        open-external => { root.rdp-external(rdp.id); }
                         pointer-moved(x, y, buttons) => { root.rdp-pointer-moved(rdp.id, x, y, buttons); }
                         pointer-pressed(x, y, buttons) => { root.rdp-pointer-pressed(rdp.id, x, y, buttons); }
                         pointer-released(x, y, buttons) => { root.rdp-pointer-released(rdp.id, x, y, buttons); }

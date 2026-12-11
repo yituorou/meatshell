@@ -22,6 +22,8 @@ mod mcp;
 #[cfg(not(feature = "headless"))]
 mod rdp;
 #[cfg(not(feature = "headless"))]
+mod rdp_h264;
+#[cfg(not(feature = "headless"))]
 mod rdp_live;
 #[cfg(not(feature = "headless"))]
 mod resource;
