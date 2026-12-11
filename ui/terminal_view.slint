@@ -1017,10 +1017,15 @@ export component TerminalView inherits Rectangle {
                                             root.autoscroll-dir = 0;
                                         }
                                     }
+                                } else if (root.mouse-tracked && self.pressed) {
+                                    root.terminal-mouse(2, 0,
+                                        floor(self.mouse-y / root.cell-h),
+                                        floor(self.mouse-x / root.cell-w));
                                 } else if (root.mouse-tracked
-                                        && (self.pressed || root.mouse-forwarded-right
-                                            || root.mouse-forwarded-middle)) {
-                                    root.terminal-mouse(2, self.pressed ? 0 : (root.mouse-forwarded-middle ? 1 : 2),
+                                        && (root.mouse-forwarded-right || root.mouse-forwarded-middle)) {
+                                    // TouchArea.pressed only follows the left button, so a right /
+                                    // middle drag is tracked by its forwarded flag instead (#603).
+                                    root.terminal-mouse(2, root.mouse-forwarded-middle ? 1 : 2,
                                         floor(self.mouse-y / root.cell-h),
                                         floor(self.mouse-x / root.cell-w));
                                 }
@@ -1307,12 +1312,17 @@ export component TerminalView inherits Rectangle {
                                             root.autoscroll-dir = 0;
                                         }
                                     }
-                                } else if (root.mouse-tracked
-                                        && (self.pressed || root.mouse-forwarded-right
-                                            || root.mouse-forwarded-middle)) {
+                                } else if (root.mouse-tracked && self.pressed) {
                                     // Drag-motion while a button is held → forward to the
                                     // remote so btop/htop graphs/hover regions track it.
-                                    root.terminal-mouse(2, self.pressed ? 0 : (root.mouse-forwarded-middle ? 1 : 2),
+                                    root.terminal-mouse(2, 0,
+                                        floor(self.mouse-y / root.cell-h),
+                                        floor(self.mouse-x / root.cell-w));
+                                } else if (root.mouse-tracked
+                                        && (root.mouse-forwarded-right || root.mouse-forwarded-middle)) {
+                                    // TouchArea.pressed only follows the left button, so a right /
+                                    // middle drag is tracked by its forwarded flag instead (#603).
+                                    root.terminal-mouse(2, root.mouse-forwarded-middle ? 1 : 2,
                                         floor(self.mouse-y / root.cell-h),
                                         floor(self.mouse-x / root.cell-w));
                                 }

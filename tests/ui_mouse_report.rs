@@ -64,3 +64,35 @@ fn drag_motion_requires_a_held_button() {
         );
     }
 }
+
+#[test]
+fn right_and_middle_presses_reach_the_remote_and_are_released() {
+    // #603: with mouse tracking on, a right-click opened MeatShell's menu and a
+    // middle-click pasted, so Herdr and friends never saw either button.
+    let source = include_str!("../ui/terminal_view.slint");
+
+    for (button, flag) in [(2, "mouse-forwarded-right"), (1, "mouse-forwarded-middle")] {
+        let presses = source.matches(&format!("root.terminal-mouse(0, {button},")).count();
+        let releases = source.matches(&format!("root.terminal-mouse(1, {button},")).count();
+        assert!(
+            presses >= 2,
+            "button {button} must be forwarded from both surfaces, found {presses}"
+        );
+        assert_eq!(presses, releases, "every button {button} press needs its release");
+
+        let set = source.matches(&format!("root.{flag} = true;")).count();
+        let cleared = source.matches(&format!("root.{flag} = false;")).count();
+        assert_eq!(set, cleared, "every set of {flag} needs a matching clear");
+        for (index, _) in source.match_indices(&format!("root.{flag} = false;")) {
+            let tail = &source[index..(index + 200).min(source.len())];
+            assert!(
+                tail.contains(&format!("root.terminal-mouse(1, {button},")),
+                "clearing {flag} without reporting the release latches the button"
+            );
+        }
+    }
+
+    // Right-click copy / paste and the menu are only the fallback now: the
+    // forwarding branch is tested first, and Shift+right-click skips it.
+    assert!(source.contains("} else if root.right-click-copy && !ev.modifiers.shift {"));
+}
