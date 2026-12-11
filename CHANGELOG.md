@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **提供 RPM 安装包（#626）。** Fedora / RHEL / openSUSE 用户现在可以直接下载 `meatshell-<版本>-linux-x86_64.rpm` 或 `-linux-aarch64.rpm`，用 `sudo dnf install ./meatshell-*.rpm` 安装。包内文件与 .deb 相同（程序、H.264 解码库、启动器、图标、文档），由发版流程用同一个二进制生成；运行库依赖从二进制自动读取，FreeRDP 设为推荐依赖。以 RPM 安装后，应用内一键更新会下载对应的 .rpm 并通过 `pkexec dnf install` 安装（没有 dnf 时用 `rpm -U`），只弹一次管理员密码；发行版自己打的同名包不受影响，仍交给系统包管理器。
+- **RPM packages (#626).** Fedora / RHEL / openSUSE users can download `meatshell-<version>-linux-x86_64.rpm` or `-linux-aarch64.rpm` and install it with `sudo dnf install ./meatshell-*.rpm`. It carries the same files as the .deb (the program, the H.264 decoder, launcher, icon and docs) and is built by the release workflow from the same binary; library requirements are read from the binaries, and FreeRDP is a recommended dependency. Installed from the RPM, the in-app one-click update downloads the matching .rpm and installs it with `pkexec dnf install` (`rpm -U` where dnf is missing), behind one administrator prompt; a distribution's own package of the same name is left to the system package manager.
+
 - **远程桌面卡片不再提供"用系统客户端打开"。** 桌面现在由标签页自己绘制（EGFX 之后画质和响应都跟得上），那个按钮成了只会在外部客户端里再开一个窗口的退路，容易被理解成"桌面其实还得靠外部程序"。会话断开或失败时，卡片上只保留重连、连接和断开。
 - **The remote desktop card no longer offers "Open in system client".** The tab paints the desktop itself now (and since EGFX it keeps up), so the button only opened a second window in an external client and read as if the desktop still needed one. Connecting, reconnecting and disconnecting are what the card keeps, in the states where each applies.
 

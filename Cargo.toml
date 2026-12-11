@@ -38,6 +38,27 @@ assets = [
     ["docs/REMOTE_MCP.md", "usr/share/doc/meatshell/", "644"],
 ]
 
+# The same files as the .deb, for Fedora / RHEL / openSUSE (#626). Built by
+# cargo-generate-rpm in the release workflow from the binary the .deb uses.
+# Library requirements are read from the binaries with `ldd` (auto-req), so
+# only what is loaded at run time has to be named here.
+[package.metadata.generate-rpm]
+release = "1"
+assets = [
+    { source = "target/release/meatshell", dest = "/usr/bin/meatshell", mode = "755" },
+    # Private copy of Cisco's OpenH264, found by `src/rdp_h264.rs` at this path.
+    { source = "target/release/libopenh264.so.8", dest = "/usr/lib/meatshell/libopenh264.so.8", mode = "644" },
+    { source = "assets/meatshell.desktop", dest = "/usr/share/applications/meatshell.desktop", mode = "644" },
+    { source = "assets/icon@512.png", dest = "/usr/share/icons/hicolor/512x512/apps/meatshell.png", mode = "644" },
+    { source = "THIRD_PARTY_NOTICES.md", dest = "/usr/share/doc/meatshell/THIRD_PARTY_NOTICES.md", mode = "644", doc = true },
+    { source = "docs/REMOTE_MCP.md", dest = "/usr/share/doc/meatshell/REMOTE_MCP.md", mode = "644", doc = true },
+]
+
+# RDP drives FreeRDP's client, which the binary does not link; Fedora and
+# openSUSE both call the package `freerdp`. Recommended, as in the .deb.
+[package.metadata.generate-rpm.recommends]
+freerdp = "*"
+
 [features]
 # Cloud/server CLI and MCP build without compiling the desktop UI.
 headless = []

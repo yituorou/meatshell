@@ -1,10 +1,10 @@
 //! One-click updates for Linux installations the system owns: the release
-//! .deb, install-linux.sh's `/usr/local/bin/meatshell`, the Flatpak bundle and
-//! the AUR `meatshell-bin` package.
+//! .deb and .rpm, install-linux.sh's `/usr/local/bin/meatshell`, the Flatpak
+//! bundle and the AUR `meatshell-bin` package.
 //!
-//! The first three download and verify the release file like every other
+//! All but the AUR package download and verify the release file like every other
 //! one-click update, then hand the privileged step to the system: `pkexec`
-//! (one administrator prompt) runs apt or swaps the binary, and the host's
+//! (one administrator prompt) runs apt / dnf or swaps the binary, and the host's
 //! `flatpak` installs the bundle (it asks polkit itself for a system-wide
 //! install). AUR packages are built from the AUR, so MeatShell opens a
 //! terminal tab running the user's AUR helper instead.
@@ -25,6 +25,8 @@ use std::time::Duration;
 pub const FLATPAK_APP_ID: &str = "io.github.yituorou.meatshell";
 /// The package name of the release .deb (`[package.metadata.deb]`).
 pub const DEB_PACKAGE: &str = "meatshell";
+/// The package name of the release .rpm (`[package.metadata.generate-rpm]`).
+pub const RPM_PACKAGE: &str = "meatshell";
 /// The AUR package (`packaging/aur/PKGBUILD`).
 pub const AUR_PACKAGE: &str = "meatshell-bin";
 /// Built-in session id of the terminal tab that runs the AUR update.
@@ -53,6 +55,8 @@ pub enum Owner {
     Dpkg(String),
     /// Owned by a pacman package (Arch …).
     Pacman(String),
+    /// Owned by an RPM package (Fedora, RHEL, openSUSE …).
+    Rpm(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +88,7 @@ pub fn probe(exe: &Path) -> Probe {
                 pacman_owns(Path::new("/var/lib/pacman/local"), AUR_PACKAGE, exe)
                     .then(|| Owner::Pacman(AUR_PACKAGE.to_string()))
             })
+            .or_else(|| rpm_owns(exe).then(|| Owner::Rpm(RPM_PACKAGE.to_string())))
     } else {
         None
     };
@@ -109,6 +114,30 @@ pub fn dpkg_owns(info: &Path, exe: &Path) -> bool {
         std::fs::read_to_string(info.join(format!("{DEB_PACKAGE}{arch}.list")))
             .is_ok_and(|list| list.lines().any(|line| Path::new(line.trim()) == exe))
     })
+}
+
+/// The release .rpm owns `exe`. The RPM database is SQLite (or Berkeley DB on
+/// older systems), so ask `rpm` itself: `-qf` is an index lookup, not a scan,
+/// and it only runs where neither dpkg nor pacman claimed the file.
+fn rpm_owns(exe: &Path) -> bool {
+    let Some(rpm) = find_in_path("rpm") else {
+        return false;
+    };
+    Command::new(rpm)
+        .args(["-qf", "--queryformat", "%{NAME}\\n"])
+        .arg(exe)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && rpm_names_package(&String::from_utf8_lossy(&output.stdout))
+        })
+}
+
+/// `rpm -qf --queryformat '%{NAME}\n'` printed our package. A file that no
+/// package owns prints "file … is not owned by any package" (and exits 1).
+pub fn rpm_names_package(stdout: &str) -> bool {
+    stdout.lines().any(|line| line.trim() == RPM_PACKAGE)
 }
 
 /// pacman's local database has `<package>-<pkgver>-<pkgrel>/files` listing
@@ -196,6 +225,20 @@ pub fn install_deb(package: &Path) -> Result<()> {
         )
     } else {
         elevated("/usr/bin/dpkg", &[OsStr::new("-i"), package.as_os_str()])
+    }
+}
+
+/// Install a downloaded release .rpm with dnf (`rpm -U` where dnf is missing,
+/// e.g. openSUSE). dnf installs a newer local package as an upgrade and pulls
+/// in any new library requirement; `rpm -U` can only report one.
+pub fn install_rpm(package: &Path) -> Result<()> {
+    if Path::new("/usr/bin/dnf").is_file() {
+        elevated(
+            "/usr/bin/dnf",
+            &[OsStr::new("install"), OsStr::new("-y"), package.as_os_str()],
+        )
+    } else {
+        elevated("/usr/bin/rpm", &[OsStr::new("-U"), package.as_os_str()])
     }
 }
 

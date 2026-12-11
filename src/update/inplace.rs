@@ -1,7 +1,7 @@
 //! One-click updates for builds that replace their own files (#390): the
 //! Windows portable .zip, the Linux AppImage and .tar.gz, and the macOS .app.
 //! The Windows MSI keeps its Windows Installer handoff (`windows.rs`). Linux
-//! installations the system owns (the .deb, `/usr/local`, the Flatpak bundle)
+//! installations the system owns (the .deb / .rpm, `/usr/local`, the Flatpak bundle)
 //! are downloaded and verified here and installed through the system
 //! (`linux.rs`); the AUR package is updated by the user's AUR helper.
 //!
@@ -44,6 +44,8 @@ pub enum Target {
     MacApp { bundle: PathBuf },
     /// `/usr/bin/meatshell` from the release .deb: apt installs the new one.
     Deb { exe: PathBuf },
+    /// `/usr/bin/meatshell` from the release .rpm: dnf installs the new one.
+    Rpm { exe: PathBuf },
     /// install-linux.sh's root-owned `/usr/local/bin/meatshell`.
     SystemBinary { exe: PathBuf },
     /// The release Flatpak bundle, installed per user or system-wide.
@@ -141,6 +143,11 @@ fn classify(
                     {
                         Method::InPlace(Target::Deb { exe: exe.to_path_buf() })
                     }
+                    Some(linux::Owner::Rpm(name))
+                        if name == linux::RPM_PACKAGE && release_arch && probe.pkexec =>
+                    {
+                        Method::InPlace(Target::Rpm { exe: exe.to_path_buf() })
+                    }
                     Some(linux::Owner::Pacman(name)) if name == linux::AUR_PACKAGE => Method::Aur,
                     _ => Method::PackageManager,
                 };
@@ -205,6 +212,7 @@ fn asset_names(target: &Target, tag: &str, arch: &str, variant: Option<&str>) ->
         Target::WindowsPortable { .. } => vec![format!("meatshell-{tag}-windows-x86_64.zip")],
         Target::AppImage { .. } => vec![format!("meatshell-{tag}-linux-x86_64.AppImage")],
         Target::Deb { .. } => vec![format!("meatshell-{tag}-linux-{arch}.deb")],
+        Target::Rpm { .. } => vec![format!("meatshell-{tag}-linux-{arch}.rpm")],
         Target::Flatpak { .. } => vec![format!("meatshell-{tag}-linux-x86_64.flatpak")],
         Target::LinuxTarball { .. } | Target::SystemBinary { .. } => vec![match variant {
             Some(variant) => format!("meatshell-{tag}-linux-{arch}-{variant}.tar.gz"),
@@ -246,7 +254,10 @@ impl Target {
             Target::WindowsPortable { exe } | Target::LinuxTarball { exe } => exe,
             Target::AppImage { file } => file,
             Target::MacApp { bundle } => bundle,
-            Target::Deb { .. } | Target::SystemBinary { .. } | Target::Flatpak { .. } => {
+            Target::Deb { .. }
+            | Target::Rpm { .. }
+            | Target::SystemBinary { .. }
+            | Target::Flatpak { .. } => {
                 return linux::staging_root();
             }
         };
@@ -259,7 +270,7 @@ impl Target {
     /// Installing asks for an administrator password (pkexec or polkit).
     fn needs_admin(&self) -> bool {
         match self {
-            Target::Deb { .. } | Target::SystemBinary { .. } => true,
+            Target::Deb { .. } | Target::Rpm { .. } | Target::SystemBinary { .. } => true,
             Target::Flatpak { system, .. } => *system,
             _ => false,
         }
@@ -367,13 +378,15 @@ impl Prepared {
                 self.payload = package.to_path_buf();
                 return Ok(());
             }
-            Target::Deb { .. } | Target::Flatpak { .. } => {
-                // Installed as downloaded; apt recognises a local package by
-                // its .deb extension.
-                let deb = matches!(self.target, Target::Deb { .. });
-                let named = self
-                    .work
-                    .join(if deb { "meatshell.deb" } else { "meatshell.flatpak" });
+            Target::Deb { .. } | Target::Rpm { .. } | Target::Flatpak { .. } => {
+                // Installed as downloaded; apt and dnf recognise a local
+                // package by its extension.
+                let name = match self.target {
+                    Target::Deb { .. } => "meatshell.deb",
+                    Target::Rpm { .. } => "meatshell.rpm",
+                    _ => "meatshell.flatpak",
+                };
+                let named = self.work.join(name);
                 fs::rename(package, &named)?;
                 self.payload = named;
                 return Ok(());
@@ -394,6 +407,10 @@ impl Prepared {
         let relaunch = match &self.target {
             Target::Deb { exe } => {
                 linux::install_deb(&self.payload)?;
+                exe.clone()
+            }
+            Target::Rpm { exe } => {
+                linux::install_rpm(&self.payload)?;
                 exe.clone()
             }
             Target::SystemBinary { exe } => {

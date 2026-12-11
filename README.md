@@ -44,6 +44,14 @@ chmod +x install-linux.sh && ./install-linux.sh
 
 > 需要 glibc ≥ 2.35（Ubuntu 22.04+ / Debian 12+）。Wayland 下首次装完图标可能要注销重登一次。
 
+Debian / Ubuntu 也可以直接装 `.deb`，Fedora / RHEL / openSUSE 装 `.rpm`（x86_64 与 aarch64 都有）。
+以这两种方式安装后，应用内的一键更新会通过 apt / dnf 完成：
+
+```bash
+sudo apt install ./meatshell-*-linux-x86_64.deb   # Debian / Ubuntu
+sudo dnf install ./meatshell-*-linux-x86_64.rpm   # Fedora / RHEL
+```
+
 从源码 `cargo run`（Linux Mint / Ubuntu / Debian）需要先安装 Slint/winit/rfd 等用到的系统开发包：
 
 ```bash

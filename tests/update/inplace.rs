@@ -75,6 +75,26 @@ fn release_deb_installs_update_through_apt_when_pkexec_exists() {
 }
 
 #[test]
+fn release_rpm_installs_update_through_dnf_when_pkexec_exists() {
+    // #626
+    let exe = Path::new("/usr/bin/meatshell");
+    let rpm = || linux::Owner::Rpm("meatshell".into());
+    for arch in ["x86_64", "aarch64"] {
+        assert_eq!(
+            classify("linux", arch, exe, None, &owned_by(rpm(), true)),
+            Method::InPlace(Target::Rpm { exe: exe.into() })
+        );
+    }
+    assert_eq!(classify("linux", "x86_64", exe, None, &owned_by(rpm(), false)), Method::PackageManager);
+    // A distribution's own build is the distribution's to update.
+    assert_eq!(
+        classify("linux", "x86_64", exe, None, &owned_by(linux::Owner::Rpm("other".into()), true)),
+        Method::PackageManager
+    );
+    assert_eq!(classify("linux", "riscv64", exe, None, &owned_by(rpm(), true)), Method::PackageManager);
+}
+
+#[test]
 fn aur_installs_update_through_the_aur_helper() {
     let exe = Path::new("/usr/bin/meatshell");
     assert_eq!(
@@ -147,11 +167,17 @@ fn system_install_asset_names_match_the_release_workflow() {
     let workflow = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml"));
     assert!(workflow.contains("meatshell-${{ github.ref_name }}-linux-x86_64.flatpak"));
     assert!(workflow.contains(r#"DEB="target/debian/meatshell-${GITHUB_REF_NAME:-dev}-${{ matrix.name }}.deb""#));
+    assert_eq!(
+        asset_names(&Target::Rpm { exe: "/usr/bin/meatshell".into() }, "v0.8.0", "x86_64", None),
+        ["meatshell-v0.8.0-linux-x86_64.rpm"]
+    );
+    assert!(workflow.contains(r#"RPM="target/generate-rpm/meatshell-${GITHUB_REF_NAME:-dev}-${{ matrix.name }}.rpm""#));
 }
 
 #[test]
 fn only_system_wide_installs_ask_for_a_password() {
     assert!(Target::Deb { exe: "/usr/bin/meatshell".into() }.needs_admin());
+    assert!(Target::Rpm { exe: "/usr/bin/meatshell".into() }.needs_admin());
     assert!(Target::SystemBinary { exe: linux::SYSTEM_BINARY.into() }.needs_admin());
     assert!(Target::Flatpak { system: true, instance: "1".into() }.needs_admin());
     assert!(!Target::Flatpak { system: false, instance: "1".into() }.needs_admin());
@@ -163,6 +189,7 @@ fn deb_and_flatpak_packages_are_installed_as_downloaded() {
     let dir = TempDir::new();
     for (target, name) in [
         (Target::Deb { exe: "/usr/bin/meatshell".into() }, "meatshell.deb"),
+        (Target::Rpm { exe: "/usr/bin/meatshell".into() }, "meatshell.rpm"),
         (Target::Flatpak { system: false, instance: "1".into() }, "meatshell.flatpak"),
     ] {
         let work = dir.0.join(name);

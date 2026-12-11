@@ -48,6 +48,15 @@ stale same-named user launcher left by older tarball installers.
 > Requires glibc ≥ 2.35 (Ubuntu 22.04+ / Debian 12+). On Wayland you may need to
 > log out/in once after installing the icon.
 
+Debian / Ubuntu can install the `.deb` instead, and Fedora / RHEL / openSUSE the
+`.rpm` (both for x86_64 and aarch64). Installed either way, the in-app one-click
+update goes through apt / dnf:
+
+```bash
+sudo apt install ./meatshell-*-linux-x86_64.deb   # Debian / Ubuntu
+sudo dnf install ./meatshell-*-linux-x86_64.rpm   # Fedora / RHEL
+```
+
 Building from source with `cargo run` on Linux Mint / Ubuntu / Debian requires
 the Slint/winit/rfd system development packages:
 

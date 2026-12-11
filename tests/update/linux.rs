@@ -70,6 +70,15 @@ fn finds_the_release_deb_in_the_dpkg_database() {
 }
 
 #[test]
+fn recognises_the_release_rpm_in_rpm_output() {
+    // #626: `rpm -qf --queryformat '%{NAME}\n' /usr/bin/meatshell`
+    assert!(rpm_names_package("meatshell\n"));
+    assert!(!rpm_names_package("file /usr/bin/meatshell is not owned by any package\n"));
+    assert!(!rpm_names_package("meatshell-nightly\n"));
+    assert!(!rpm_names_package(""));
+}
+
+#[test]
 fn finds_the_aur_package_in_the_pacman_database() {
     let dir = TempDir::new();
     let exe = Path::new("/usr/bin/meatshell");
