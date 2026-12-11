@@ -130,15 +130,6 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
         });
     }
     {
-        let weak = window.as_weak();
-        let host = host.clone();
-        window.on_rdp_external(move |tab_id: SharedString| {
-            if let Some(w) = weak.upgrade() {
-                open_external(&w, &host, tab_id.as_str());
-            }
-        });
-    }
-    {
         let host = host.clone();
         let held = held.clone();
         window.on_rdp_pointer_moved(move |tab_id: SharedString, x: i32, y: i32, _buttons: i32| {
@@ -1148,28 +1139,6 @@ fn live_config(session: &Session, pane: Option<(u16, u16)>) -> Result<rdp_live::
             .map_or(session.rdp_height, |(_, height)| height)
             .max(crate::rdp::MIN_DESKTOP_SIDE),
     })
-}
-
-/// Open the session in the system client instead — the desktop then lives in
-/// that client's own window, which is why this is opt-in.
-fn open_external(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
-    let Some(session) = lock(host).sessions.get(tab_id).cloned() else {
-        return;
-    };
-    match crate::rdp::spawn(&session) {
-        Ok(_client) => {
-            // The child is deliberately not tracked: it belongs to the user now,
-            // and closing this tab must not kill a window they opened here.
-            update_row(win, tab_id, |row| {
-                row.detail = t(
-                    "已在系统远程桌面客户端中打开",
-                    "Opened in the system remote desktop client",
-                )
-                .into();
-            });
-        }
-        Err(message) => fail(win, tab_id, message),
-    }
 }
 
 /// Card rows live in `AppWindow.rdp-tabs`; drawn by `ui/rdp_view.slint`.
