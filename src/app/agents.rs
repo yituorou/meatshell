@@ -141,16 +141,17 @@ pub(super) fn detect_agents() -> Vec<DetectedAgent> {
 /// longer installed. Detected programs are resolved again on every click, so
 /// an agent installed or removed after meatshell started is handled correctly.
 pub(super) fn agent_session(store: &ConfigStore, id: &str) -> Option<Session> {
+    let start = store.agent_directory();
     if let Some(custom_id) = id.strip_prefix(CUSTOM_ID_PREFIX) {
         return store
             .custom_agents()
             .iter()
             .find(|agent| agent.id == custom_id)
-            .map(custom_agent_session);
+            .map(|agent| custom_agent_session(agent, start));
     }
     let spec = agent_spec(id)?;
     let path = find_program(spec.program, &search_dirs(), EXTENSIONS)?;
-    Some(agent_session_for(spec, &path))
+    Some(agent_session_for(spec, &path, start))
 }
 
 /// Display name of an `agent:…` id, whether or not it is installed.
@@ -186,7 +187,10 @@ fn agent_shell_session(id: &str, name: &str, command: String, label: String) -> 
     session
 }
 
-fn agent_session_for(spec: &AgentSpec, path: &Path) -> Session {
+/// `start` is the folder from Settings → AI agents (#629). Empty leaves the
+/// session's working directory unset, so the shell opens in the user's home —
+/// the behaviour every agent had before the setting existed.
+fn agent_session_for(spec: &AgentSpec, path: &Path, start: &str) -> Session {
     let path_text = path.to_string_lossy();
     // Call the resolved path, never the bare name: PowerShell would otherwise
     // prefer npm's `.ps1` shim, which the default execution policy blocks.
@@ -198,12 +202,14 @@ fn agent_session_for(spec: &AgentSpec, path: &Path) -> Session {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    agent_shell_session(
+    let mut session = agent_shell_session(
         &format!("{AGENT_ID_PREFIX}{}", spec.key),
         spec.name,
         command,
         label,
-    )
+    );
+    session.local_working_dir = start.trim().to_string();
+    session
 }
 
 /// Program name for a command line's Quick connect subtitle: the first word,
@@ -221,28 +227,40 @@ fn program_label(command: &str) -> String {
         .unwrap_or_else(|| program.to_string())
 }
 
-fn custom_agent_session(agent: &CustomAgent) -> Session {
+/// A user-defined agent (#427). Its own start folder wins; a blank one follows
+/// the same Settings default as the detected agents (#629).
+fn custom_agent_session(agent: &CustomAgent, start: &str) -> Session {
     let mut session = agent_shell_session(
         &format!("{CUSTOM_ID_PREFIX}{}", agent.id),
         &agent.name,
         agent.command.clone(),
         program_label(&agent.command),
     );
-    session.local_working_dir = agent.directory.clone();
+    session.local_working_dir = if agent.directory.trim().is_empty() {
+        start.trim().to_string()
+    } else {
+        agent.directory.clone()
+    };
     session
 }
 
 /// Every agent launcher, in menu and Quick connect order: the detected agents
 /// (empty until the first detection pass has finished), then the custom ones.
 pub(super) fn agent_sessions(store: &ConfigStore) -> Vec<Session> {
+    let start = store.agent_directory();
     let detected = DETECTED.get().into_iter().flatten().filter_map(|agent| {
         AGENTS
             .iter()
             .find(|spec| spec.key == agent.key)
-            .map(|spec| agent_session_for(spec, &agent.path))
+            .map(|spec| agent_session_for(spec, &agent.path, start))
     });
     detected
-        .chain(store.custom_agents().iter().map(custom_agent_session))
+        .chain(
+            store
+                .custom_agents()
+                .iter()
+                .map(|agent| custom_agent_session(agent, start)),
+        )
         .collect()
 }
 
@@ -378,6 +396,45 @@ pub(super) fn wire_agent_launchers(
             }
         });
     }
+    // The folder every launcher starts in (#629). Saved immediately, like the
+    // per-agent start folder above, and broadcast so the other windows show it
+    // too; the launchers themselves read it on their next click.
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_pick_agent_default_directory(move || {
+            let Some(folder) = super::DialogOwner::of_weak(&weak).file().pick_folder() else {
+                return;
+            };
+            let dir = folder.to_string_lossy().to_string();
+            {
+                let mut s = store.borrow_mut();
+                s.set_agent_directory(&dir);
+                let _ = s.save();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_agent_directory(dir.into());
+            }
+            registry.broadcast_config_changed();
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_clear_agent_default_directory(move || {
+            {
+                let mut s = store.borrow_mut();
+                s.set_agent_directory("");
+                let _ = s.save();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_agent_directory("".into());
+            }
+            registry.broadcast_config_changed();
+        });
+    }
     // A custom agent added or removed in any window reaches every window via
     // the config broadcast, whose listener (listen_for_config_changes) calls
     // refresh-agent-launchers. The registry keeps one listener per window, so
@@ -435,6 +492,7 @@ fn refresh(
         })
         .collect();
     w.set_custom_agents(slint::ModelRc::new(slint::VecModel::from(custom)));
+    w.set_agent_directory(store.agent_directory().into());
     // Detected and user-defined local shells (#533, #538) live in the same
     // launch menu / Quick connect lists, so refresh them on the same signal.
     w.set_launch_shells(super::launch_shell_model(&store));
@@ -498,7 +556,7 @@ mod tests {
     fn agent_ids_map_to_local_sessions_running_the_program() {
         let spec = agent_spec("agent:claude").unwrap();
         let path = PathBuf::from("/opt/agents/claude");
-        let session = agent_session_for(spec, &path);
+        let session = agent_session_for(spec, &path, "");
         assert_eq!(session.id, "agent:claude");
         assert_eq!(session.name, "Claude Code");
         assert_eq!(session.kind, crate::config::SessionKind::Local);
@@ -522,7 +580,7 @@ mod tests {
             command: r#""C:/Tools/My Agent/agent.exe" --fast"#.into(),
             directory: r"D:\work".into(),
         };
-        let session = custom_agent_session(&agent);
+        let session = custom_agent_session(&agent, "");
         assert_eq!(session.id, "agent:custom:42");
         assert_eq!(session.name, "My agent");
         assert_eq!(session.group, AGENTS_GROUP);
@@ -549,5 +607,48 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), AGENTS.len());
+    }
+
+    /// #629: an agent used to open in the user's home folder with no way to
+    /// change it. The Settings folder is what the session is started in, and an
+    /// empty setting keeps the old behaviour (the shell's own default).
+    #[test]
+    fn the_settings_folder_is_where_a_detected_agent_starts() {
+        let spec = agent_spec("agent:claude").unwrap();
+        let path = PathBuf::from("/opt/agents/claude");
+
+        let configured = agent_session_for(spec, &path, r"D:\Projects\app");
+        assert_eq!(configured.local_working_dir, r"D:\Projects\app");
+
+        let unset = agent_session_for(spec, &path, "  ");
+        assert_eq!(unset.local_working_dir, "");
+
+        // The command line is untouched: only the directory moved.
+        assert_eq!(configured.local_command, unset.local_command);
+    }
+
+    /// A custom agent's own folder wins; a blank one follows the same default,
+    /// so adding an agent with no folder does not drop the user back into home.
+    #[test]
+    fn a_custom_agents_own_folder_wins_over_the_settings_one() {
+        let own = CustomAgent {
+            id: "42".into(),
+            name: "Mine".into(),
+            command: "mine".into(),
+            directory: r"D:\work".into(),
+        };
+        assert_eq!(
+            custom_agent_session(&own, r"D:\Projects").local_working_dir,
+            r"D:\work"
+        );
+
+        let blank = CustomAgent {
+            directory: String::new(),
+            ..own
+        };
+        assert_eq!(
+            custom_agent_session(&blank, r"D:\Projects").local_working_dir,
+            r"D:\Projects"
+        );
     }
 }

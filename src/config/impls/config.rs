@@ -1552,6 +1552,15 @@ impl ConfigStore {
         &self.cache.custom_agents
     }
 
+    /// Folder agent launchers start in (#629); empty means the user's home.
+    pub fn agent_directory(&self) -> &str {
+        &self.cache.agent_directory
+    }
+
+    pub fn set_agent_directory(&mut self, dir: &str) {
+        self.cache.agent_directory = dir.trim().to_string();
+    }
+
     /// Add a user-defined agent launcher (#427). Returns false (and adds
     /// nothing) when the name or command is blank.
     pub fn add_custom_agent(&mut self, name: &str, command: &str, directory: &str) -> bool {
