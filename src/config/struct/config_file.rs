@@ -122,6 +122,10 @@ pub struct ConfigFile {
     /// User-defined agent launchers shown next to the detected ones (#427).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<CustomAgent>,
+    /// Folder every agent launcher starts in (#629). Empty = the user's home,
+    /// which is what a shell opens in by itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_directory: String,
     /// User-defined local shells listed with the built-in ones (#538).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_shells: Vec<CustomShell>,

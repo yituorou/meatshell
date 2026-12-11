@@ -5,6 +5,10 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+
+- **智能体可以在指定目录里启动了（#629）。** Claude Code、Codex 这类智能体以前总是在用户主目录打开（Windows 上是 `C:\Users\<用户名>`），想让它对着某个仓库工作，每次都得先 `cd` 过去。设置 → AI 智能体 新增"所有智能体的启动目录"：选好一个文件夹后，从标签栏的启动菜单或快速连接里打开的智能体都直接在该目录里跑；留空仍是用户主目录，行为与之前一致。自定义智能体自己填了启动目录时用它自己的，没填才跟随这个默认值。
+- **Agents start in a folder you choose (#629).** Claude Code, Codex and the rest always opened in the user's home folder (on Windows, `C:\Users\<name>`), so pointing one at a repository meant a `cd` in every new tab. Settings → AI agents has a "Start folder for every agent" row: pick a folder once and every agent launched from the tab bar's menu or Quick connect starts there. Left empty it stays the home folder, exactly as before. A custom agent with its own start folder keeps it; only a blank one follows the default.
+
 - **提供 RPM 安装包（#626）。** Fedora / RHEL / openSUSE 用户现在可以直接下载 `meatshell-<版本>-linux-x86_64.rpm` 或 `-linux-aarch64.rpm`，用 `sudo dnf install ./meatshell-*.rpm` 安装。包内文件与 .deb 相同（程序、H.264 解码库、启动器、图标、文档），由发版流程用同一个二进制生成；运行库依赖从二进制自动读取，FreeRDP 设为推荐依赖。以 RPM 安装后，应用内一键更新会下载对应的 .rpm 并通过 `pkexec dnf install` 安装（没有 dnf 时用 `rpm -U`），只弹一次管理员密码；发行版自己打的同名包不受影响，仍交给系统包管理器。
 - **RPM packages (#626).** Fedora / RHEL / openSUSE users can download `meatshell-<version>-linux-x86_64.rpm` or `-linux-aarch64.rpm` and install it with `sudo dnf install ./meatshell-*.rpm`. It carries the same files as the .deb (the program, the H.264 decoder, launcher, icon and docs) and is built by the release workflow from the same binary; library requirements are read from the binaries, and FreeRDP is a recommended dependency. Installed from the RPM, the in-app one-click update downloads the matching .rpm and installs it with `pkexec dnf install` (`rpm -U` where dnf is missing), behind one administrator prompt; a distribution's own package of the same name is left to the system package manager.
 
