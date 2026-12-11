@@ -1199,12 +1199,16 @@ export component AppWindow inherits Window {
     in property <[LaunchItem]> agents;
     // Settings → AI agents: user-defined launchers for undetected agents.
     in property <[CustomAgentInfo]> custom-agents;
+    // Settings → AI agents: the folder every launcher starts in (#629).
+    in property <string> agent-directory;
     in-out property <string> agent-new-name;
     in-out property <string> agent-new-command;
     in-out property <string> agent-new-directory;
     callback add-custom-agent(string, string, string);
     callback remove-custom-agent(string);
     callback pick-agent-directory();
+    callback pick-agent-default-directory();
+    callback clear-agent-default-directory();
     // Settings → Local shells (#533, #538): detected + user-defined shells.
     in property <[CustomShellInfo]> custom-shells;
     in property <string> detected-shells;
@@ -5993,6 +5997,7 @@ export component AppWindow inherits Window {
                     wsl-new-directory <=> root.wsl-new-directory;
                     start-page: root.interface-start-page;
                     custom-agents: root.custom-agents;
+                    agent-directory: root.agent-directory;
                     agent-new-name <=> root.agent-new-name;
                     agent-new-command <=> root.agent-new-command;
                     agent-new-directory <=> root.agent-new-directory;
@@ -6101,6 +6106,8 @@ export component AppWindow inherits Window {
                     add-custom-agent(name, command, directory) => { root.add-custom-agent(name, command, directory); }
                     remove-custom-agent(id) => { root.remove-custom-agent(id); }
                     pick-agent-directory => { root.pick-agent-directory(); }
+                    pick-agent-default-directory => { root.pick-agent-default-directory(); }
+                    clear-agent-default-directory => { root.clear-agent-default-directory(); }
                     add-custom-shell(name, program, args, directory) => { root.add-custom-shell(name, program, args, directory); }
                     remove-custom-shell(id) => { root.remove-custom-shell(id); }
                     pick-shell-program => { root.pick-shell-program(); }

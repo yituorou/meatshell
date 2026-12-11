@@ -957,6 +957,9 @@ export component InterfacePanel inherits Rectangle {
         triggered => { SettingsFocus.label = ""; }
     }
     in property <[CustomAgentInfo]> custom-agents;
+    // Folder every agent launcher starts in (#629). Empty = the user's home,
+    // which is what a shell opens in on its own.
+    in property <string> agent-directory;
     in-out property <string> agent-new-name;
     in-out property <string> agent-new-command;
     in-out property <string> agent-new-directory;
@@ -1037,6 +1040,8 @@ export component InterfacePanel inherits Rectangle {
     callback add-custom-agent(string /* name */, string /* command */, string /* directory */);
     callback remove-custom-agent(string /* id */);
     callback pick-agent-directory();
+    callback pick-agent-default-directory();
+    callback clear-agent-default-directory();
     callback add-custom-shell(string /* name */, string /* program */, string /* args */, string /* directory */);
     callback remove-custom-shell(string /* id */);
     callback pick-shell-program();
@@ -2776,6 +2781,44 @@ export component InterfacePanel inherits Rectangle {
                     font-size: 11px * Theme.panel-font;
                     wrap: word-wrap;
                 }
+                // Where every agent starts (#629). A coding agent works on a
+                // repository, so a tab that opens in the user's profile folder
+                // means every session begins with a cd; the folder is set once.
+                Text {
+                    text: root.lang-en ? "Start folder for every agent" : "所有智能体的启动目录";
+                    color: Theme.text-secondary;
+                    font-size: 12px * Theme.panel-font;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        background: Theme.bg-root;
+                        border-radius: Theme.radius-sm;
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: root.agent-directory == ""
+                                ? (root.lang-en ? "(the user's home folder)" : "（用户主目录）")
+                                : root.agent-directory;
+                            color: root.agent-directory == "" ? Theme.text-muted : Theme.text-primary;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    GhostButton {
+                        text: root.lang-en ? "Browse…" : "选择目录…";
+                        clicked => { root.pick-agent-default-directory(); }
+                    }
+                    if root.agent-directory != "" : GhostButton {
+                        text: root.lang-en ? "Use home" : "恢复默认";
+                        clicked => { root.clear-agent-default-directory(); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border-subtle; }
                 LabeledInput {
                     label: root.lang-en ? "Display name" : "显示名称";
                     placeholder: "Kiro";
