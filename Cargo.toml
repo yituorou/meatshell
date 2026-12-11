@@ -163,7 +163,16 @@ ironrdp-dvc = "0.10"
 # it a Windows server repaints the desktop as classic bitmap updates, one
 # rectangle of raw pixels at a time, which is why dragging a window or
 # scrolling a page looked like a slideshow next to mstsc.
-ironrdp-egfx = "0.5"
+#
+# The bundled H.264 decoder is what makes the pipeline worth having: a server
+# offers EGFX in two codecs, RemoteFX and AVC, and it picks AVC (420, or 444
+# when the client can decode both views) for everything a desktop does. With
+# no decoder the AVC capability sets are filtered out of the advertisement and
+# the session falls back to RemoteFX — and a session that never negotiates a
+# codec reads as "EGFX is not working". `openh264-bundled` compiles Cisco's
+# OpenH264 from the source that ships inside the crate, so the build needs a
+# C++ compiler but no network at build time.
+ironrdp-egfx = { version = "0.5", features = ["openh264-bundled"] }
 ironrdp-graphics = "0.11"
 ironrdp-pdu = "0.11"
 ironrdp-session = "0.13"

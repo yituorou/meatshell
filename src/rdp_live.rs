@@ -981,11 +981,7 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
         // buffer, so everything above this line is unchanged.
         .with_dynamic_channel(GraphicsPipelineClient::new(
             Box::new(GraphicsPipeline),
-            // No H.264 decoder in this build, so the capability sets that imply
-            // AVC are filtered out and the server picks RemoteFX — the codec
-            // behind ordinary desktop work. A video would want the decoder, and
-            // that means compiling OpenH264.
-            None,
+            h264_decoder(),
         ));
     let mut connector = ClientConnector::new(connector_config(config), client_addr)
         .with_static_channel(dynamic);
@@ -1049,6 +1045,29 @@ fn logon_failure(error: &ironrdp_connector::ConnectorError, config: &Config) -> 
         );
     }
     format!("{prefix}: {}", error.report())
+}
+
+/// The H.264 decoder the graphics pipeline needs, or `None` if it cannot start.
+///
+/// A Windows server offers EGFX in two codecs and hands ordinary desktop work
+/// to AVC rather than RemoteFX. Without a decoder the client has to filter the
+/// AVC capability sets out of its advertisement, and the session then reads as
+/// "the pipeline never negotiated" even though the channel is up — the desktop
+/// keeps arriving in the older codec. So a build that cannot create the
+/// decoder still connects, but says so once, on the way up.
+fn h264_decoder() -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
+    match ironrdp_egfx::decode::OpenH264Decoder::new() {
+        Ok(decoder) => {
+            tracing::info!("rdp: H.264 decoder ready (OpenH264)");
+            Some(Box::new(decoder))
+        }
+        Err(error) => {
+            tracing::warn!(
+                "rdp: no H.264 decoder, so the pipeline is limited to RemoteFX: {error}"
+            );
+            None
+        }
+    }
 }
 
 /// What the tab hears from the far side's graphics pipeline.
