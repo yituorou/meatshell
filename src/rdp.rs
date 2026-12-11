@@ -60,6 +60,13 @@ struct Account<'a> {
 
 /// A started remote desktop client: the process that owns the session window,
 /// plus what the tab card shows about it.
+///
+/// Nothing opens an external client any more — the tab paints the desktop
+/// itself — so this and `spawn` below have no callers. They stay because the
+/// command line they build is the same one `preview_args` shows in the session
+/// dialog, and the next entry point for "open in the system client" starts
+/// here rather than from scratch.
+#[allow(dead_code)]
 pub(crate) struct Client {
     pub(crate) child: std::process::Child,
     /// The binary owning the desktop window (`mstsc`, `xfreerdp3`, …).
@@ -72,6 +79,7 @@ pub(crate) struct Client {
 ///
 /// The caller owns the returned child: it is expected to wait for it (so the
 /// tab knows when the window closed) and to kill it when the tab goes away.
+#[allow(dead_code)]
 pub(crate) fn spawn(session: &Session) -> Result<Client, String> {
     let (target, _) = labels(session);
     with_account(session, |account_details| {
