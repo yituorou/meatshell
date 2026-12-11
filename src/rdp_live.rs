@@ -980,7 +980,7 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
         // codec family mstsc picks — and the decoder writes into the very same
         // buffer, so everything above this line is unchanged.
         .with_dynamic_channel(GraphicsPipelineClient::new(
-            Box::new(GraphicsPipeline),
+            Box::new(GraphicsPipeline::new()),
             h264_decoder(),
         ));
     let mut connector = ClientConnector::new(connector_config(config), client_addr)
@@ -1073,14 +1073,45 @@ fn h264_decoder() -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
 /// What the tab hears from the far side's graphics pipeline.
 ///
 /// The compositor paints the decoded tiles itself, so there is nothing to do
-/// here but record which capability set the server settled on: that one line is
-/// the difference between "the desktop is coded" and "the desktop is raw
-/// pixels", and it is the first thing to look at if a session still crawls.
-struct GraphicsPipeline;
+/// here but record what the far side settled on: the capability set is the
+/// difference between "the desktop is coded" and "the desktop is raw pixels",
+/// and it is the first thing to look at if a session still crawls. The frame
+/// rate the far side completes is the second: it is what the tab has to keep
+/// up with, and it is only worth a line at debug level because it changes
+/// nothing on its own.
+struct GraphicsPipeline {
+    /// Frames completed since `since` was last reset.
+    frames: u32,
+    since: std::time::Instant,
+}
+
+impl GraphicsPipeline {
+    fn new() -> Self {
+        Self {
+            frames: 0,
+            since: std::time::Instant::now(),
+        }
+    }
+}
 
 impl GraphicsPipelineHandler for GraphicsPipeline {
     fn on_capabilities_confirmed(&mut self, capabilities: &CapabilitySet) {
         tracing::info!("rdp: graphics pipeline negotiated {capabilities:?}");
+    }
+
+    /// The far side finished a frame. Counting them is the only way to tell a
+    /// pipeline that is painting from one that negotiated and then went quiet.
+    fn on_frame_complete(&mut self, _frame_id: u32) {
+        self.frames = self.frames.saturating_add(1);
+        let elapsed = self.since.elapsed();
+        if elapsed >= std::time::Duration::from_secs(1) {
+            tracing::debug!(
+                "rdp: {:.1} frames/s completed by the far side",
+                f64::from(self.frames) / elapsed.as_secs_f64()
+            );
+            self.frames = 0;
+            self.since = std::time::Instant::now();
+        }
     }
 }
 
