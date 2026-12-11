@@ -130,6 +130,22 @@ fn macos_ime_bare_ctrl_backspace_marker_is_platform_scoped() {
     assert_eq!(key_to_pty_bytes("h", true, false, false, false), vec![0x08]);
 }
 
+/// The #312 diagnostics were a field probe, not a permanent log: on macOS the
+/// bare Control key is itself a C0 keycode, so staying on by default meant an
+/// ordinary Ctrl+C wrote WARN lines into the packaged `error.log`. They now
+/// speak only when `MEATSHELL_KEY_DIAG` asks, and an unset or empty value
+/// stays quiet.
+#[test]
+fn the_312_diagnostics_stay_off_unless_asked_for() {
+    use std::ffi::OsStr;
+    assert!(!key_diag_requested(None));
+    assert!(!key_diag_requested(Some(OsStr::new(""))));
+    assert!(!key_diag_requested(Some(OsStr::new("0"))));
+    assert!(!key_diag_requested(Some(OsStr::new("false"))));
+    assert!(key_diag_requested(Some(OsStr::new("1"))));
+    assert!(key_diag_requested(Some(OsStr::new("true"))));
+}
+
 #[test]
 fn alt_letter_still_sends_esc_prefix() {
     assert_eq!(key_to_pty_bytes("a", false, true, false, false), vec![0x1b, b'a']);

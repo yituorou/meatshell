@@ -5,6 +5,16 @@ fn main() {
         return;
     }
     generate_bundled_font_coverage();
+    // ld64 refuses to encode compact-unwind offsets once `__eh_frame` passes
+    // 16 MB, and a debug build of this binary is past it: `ui/*.slint` all
+    // compile into Rust, so the link step printed the warning on every run.
+    // The fallback ld64 is already taking — skip the table, let the DWARF CFI
+    // carry the unwinding — is the one we want here; release builds abort
+    // instead of unwinding anyway. Passed as a link arg rather than through
+    // RUSTFLAGS so a link-only flag does not invalidate the dependency cache
+    // (Skia rebuilt itself from source the last time that happened).
+    #[cfg(target_os = "macos")]
+    println!("cargo:rustc-link-arg=-Wl,-no_compact_unwind");
     // Some MinGW-w64 distributions (winlibs' "MCF" builds, which thread through
     // mcfgthread) need the mcfgthread import library on the link line, otherwise
     // libgcc_eh.a's emutls.o is left with undefined `_MCF_*` symbols and the

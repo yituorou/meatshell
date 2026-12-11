@@ -360,3 +360,32 @@ fn the_pointer_follows_what_the_far_side_asked_for() {
         "the default pointer the far side asked for was dropped, leaving no cursor"
     );
 }
+
+/// A burst of repaints announces more frames than the window can show, and each
+/// announcement costs a full-frame copy plus a texture upload. Only one may be
+/// in flight: the rest would queue up showing pictures that are already stale by
+/// the time they reach the screen, which is exactly the lag that makes a fast
+/// remote desktop feel slow.
+#[test]
+fn a_burst_of_frames_keeps_only_one_publish_in_flight() {
+    let slot = std::sync::atomic::AtomicBool::new(false);
+    assert!(
+        rdp_tabs::claim_publish(&slot),
+        "the first frame of a burst was not allowed to publish"
+    );
+    assert!(
+        !rdp_tabs::claim_publish(&slot),
+        "a second publish was queued behind the first"
+    );
+    assert!(
+        !rdp_tabs::claim_publish(&slot),
+        "the queue kept growing while a publish was still in flight"
+    );
+
+    // Publishing gave the slot back, so the next change can be shown.
+    slot.store(false, std::sync::atomic::Ordering::Release);
+    assert!(
+        rdp_tabs::claim_publish(&slot),
+        "the frame after a publish never went out"
+    );
+}
