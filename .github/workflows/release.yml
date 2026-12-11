@@ -133,6 +133,35 @@ jobs:
       - name: Build (release)
         run: cargo build --locked --release --target ${{ matrix.target }}
 
+      # The remote desktop decodes H.264 with Cisco's OpenH264, loaded at
+      # runtime rather than linked in: their binaries carry the patent coverage,
+      # a source build does not (src/rdp_h264.rs has the whole story). Every
+      # package below ships this one file next to the binary.
+      - name: Fetch the H.264 decoder
+        shell: bash
+        run: |
+          set -eu
+          case "${{ runner.os }}" in
+            macOS)   PLATFORM=macos ;;
+            Windows) PLATFORM=windows ;;
+            *)       PLATFORM=linux ;;
+          esac
+          case "${{ matrix.target }}" in
+            aarch64*) ARCH=aarch64 ;;
+            *)        ARCH=x86_64 ;;
+          esac
+          case "$PLATFORM" in
+            macos)   LIBNAME=libopenh264.dylib ;;
+            windows) LIBNAME=openh264.dll ;;
+            *)       LIBNAME=libopenh264.so.8 ;;
+          esac
+          sh scripts/fetch_openh264.sh "$PLATFORM" "$ARCH" \
+            "target/${{ matrix.target }}/release/$LIBNAME"
+          # cargo-deb and cargo-wix read from target/release; keep a copy there.
+          mkdir -p target/release
+          cp "target/${{ matrix.target }}/release/$LIBNAME" "target/release/$LIBNAME"
+          echo "OPENH264=$LIBNAME" >> "$GITHUB_ENV"
+
       - name: Verify binary version
         if: runner.os != 'Windows'
         shell: bash
@@ -161,6 +190,9 @@ jobs:
           chmod +x linuxdeploy linuxdeploy-plugin-appimage
 
           install -Dm755 target/${{ matrix.target }}/release/meatshell AppDir/usr/bin/meatshell
+          # Next to the binary: the AppDir's usr/bin is what the app sees as its
+          # own directory at runtime.
+          install -Dm644 "target/${{ matrix.target }}/release/$OPENH264" "AppDir/usr/bin/$OPENH264"
           install -Dm644 assets/meatshell.desktop          AppDir/usr/share/applications/meatshell.desktop
           install -Dm644 assets/icon@512.png               AppDir/usr/share/icons/hicolor/512x512/apps/meatshell.png
 
@@ -204,6 +236,9 @@ jobs:
 
             cp "target/${{ matrix.target }}/release/meatshell" "$CONTENTS/MacOS/"
             cp THIRD_PARTY_NOTICES.md docs/REMOTE_MCP.md "$CONTENTS/Resources/"
+            # The H.264 decoder, next to the app's other resources; the bundle
+            # is signed below, which covers this dylib too.
+            cp "target/${{ matrix.target }}/release/$OPENH264" "$CONTENTS/Resources/"
 
             # Generate .icns from the 512×512 PNG using sips + iconutil (both
             # ship with every macOS, no extra tooling needed in CI).
@@ -249,6 +284,7 @@ jobs:
           elif [ "${{ runner.os }}" = "Windows" ]; then
             mkdir "$STAGE"
             cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/"
+            cp "target/${{ matrix.target }}/release/$OPENH264" "$STAGE/"
             cp README.md README.en.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$STAGE/" 2>/dev/null || true
             mkdir -p "$STAGE/docs"
             cp docs/REMOTE_MCP.md "$STAGE/docs/"
@@ -259,6 +295,7 @@ jobs:
             # Linux
             mkdir "$STAGE"
             cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/"
+            cp "target/${{ matrix.target }}/release/$OPENH264" "$STAGE/"
             cp README.md README.en.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$STAGE/" 2>/dev/null || true
             mkdir -p "$STAGE/docs"
             cp docs/REMOTE_MCP.md "$STAGE/docs/"
@@ -417,6 +454,9 @@ jobs:
           test -n "$BINARY"
           install -Dm755 "$BINARY" target/x86_64-unknown-linux-gnu/release/meatshell
 
+      - name: Fetch the H.264 decoder
+        run: sh scripts/fetch_openh264.sh linux x86_64 target/x86_64-unknown-linux-gnu/release/libopenh264.so.8
+
       - name: Build Flatpak bundle
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
@@ -458,7 +498,7 @@ jobs:
 
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git xz-utils file tar \
+            ca-certificates curl git xz-utils file tar bzip2 \
             build-essential pkg-config cmake \
             libfontconfig1-dev libfreetype6-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
@@ -492,6 +532,14 @@ jobs:
           rustc --version
           cargo build --locked --release --target aarch64-unknown-linux-gnu
 
+      - name: Fetch the H.264 decoder
+        shell: bash
+        run: |
+          set -eu
+          sh scripts/fetch_openh264.sh linux aarch64 \
+            target/aarch64-unknown-linux-gnu/release/libopenh264.so.8
+          echo "OPENH264=libopenh264.so.8" >> "$GITHUB_ENV"
+
       - name: Verify glibc baseline
         shell: bash
         run: |
@@ -512,6 +560,7 @@ jobs:
 
           mkdir "$STAGE"
           cp "target/aarch64-unknown-linux-gnu/release/meatshell" "$STAGE/"
+          cp "target/aarch64-unknown-linux-gnu/release/$OPENH264" "$STAGE/"
           cp README.md README.en.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$STAGE/" 2>/dev/null || true
           mkdir -p "$STAGE/docs"
           cp docs/REMOTE_MCP.md "$STAGE/docs/"
@@ -553,7 +602,7 @@ jobs:
 
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git xz-utils file tar \
+            ca-certificates curl git xz-utils file tar bzip2 \
             build-essential pkg-config cmake \
             libfontconfig1-dev libfreetype6-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
@@ -587,6 +636,14 @@ jobs:
           rustc --version
           cargo build --locked --release --target x86_64-unknown-linux-gnu
 
+      - name: Fetch the H.264 decoder
+        shell: bash
+        run: |
+          set -eu
+          sh scripts/fetch_openh264.sh linux x86_64 \
+            target/x86_64-unknown-linux-gnu/release/libopenh264.so.8
+          echo "OPENH264=libopenh264.so.8" >> "$GITHUB_ENV"
+
       - name: Verify glibc baseline
         shell: bash
         run: |
@@ -607,6 +664,7 @@ jobs:
 
           mkdir "$STAGE"
           cp "target/x86_64-unknown-linux-gnu/release/meatshell" "$STAGE/"
+          cp "target/x86_64-unknown-linux-gnu/release/$OPENH264" "$STAGE/"
           cp README.md README.en.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$STAGE/" 2>/dev/null || true
           mkdir -p "$STAGE/docs"
           cp docs/REMOTE_MCP.md "$STAGE/docs/"
