@@ -218,6 +218,19 @@ async fn run_local(
         }
     }
     cmd.env("TERM", session.effective_term_type());
+    // macOS GUI bundles start with no locale environment, so the shell falls
+    // back to the C locale: zsh then treats every UTF-8 byte as its own
+    // character and paints Chinese input as `<0082>`-style mojibake plus a
+    // wrong cursor column (#630). Hand the shell a UTF-8 CTYPE only when
+    // nothing is inherited — an LANG/LC_* exported from ~/.zshrc still wins,
+    // because that runs after this.
+    if let Some(locale) = shell_fallback_ctype(
+        std::env::var("LANG").ok().as_deref(),
+        std::env::var("LC_ALL").ok().as_deref(),
+        std::env::var("LC_CTYPE").ok().as_deref(),
+    ) {
+        cmd.env("LC_CTYPE", locale);
+    }
 
     let child = pair
         .slave
@@ -706,5 +719,36 @@ mod tests {
         assert!(WSL_LOGIN_SHELL.contains("getent passwd"));
         assert!(WSL_LOGIN_SHELL.contains("exec \"$shell\" -l"));
         assert!(!WSL_LOGIN_SHELL.contains("fish"));
+    }
+}
+
+/// UTF-8 `LC_CTYPE` for a local shell spawned with no locale env at all.
+fn shell_fallback_ctype(
+    lang: Option<&str>,
+    lc_all: Option<&str>,
+    lc_ctype: Option<&str>,
+) -> Option<&'static str> {
+    let inherited = [lang, lc_all, lc_ctype]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.trim().is_empty());
+    (!inherited).then_some("en_US.UTF-8")
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::shell_fallback_ctype;
+
+    #[test]
+    fn shell_gets_utf8_ctype_only_without_an_inherited_locale() {
+        assert_eq!(shell_fallback_ctype(None, None, None), Some("en_US.UTF-8"));
+        assert_eq!(
+            shell_fallback_ctype(Some(""), Some("  "), None),
+            Some("en_US.UTF-8")
+        );
+        assert_eq!(shell_fallback_ctype(Some("zh_CN.UTF-8"), None, None), None);
+        assert_eq!(shell_fallback_ctype(None, None, Some("UTF-8")), None);
+        // An explicit C locale is the user's choice, not ours to override.
+        assert_eq!(shell_fallback_ctype(None, Some("C"), None), None);
     }
 }
