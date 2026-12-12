@@ -281,7 +281,9 @@ impl PromptShell {
         }
     }
 }
-const PROMPT_SHELL_PROBE: &[u8] = b"if [ -n \"$BASH_VERSION\" ]; then printf '__MEATSHELL_SHELL__:bash\\n'; elif [ -n \"$ZSH_VERSION\" ]; then printf '__MEATSHELL_SHELL__:zsh\\n'; else printf '__MEATSHELL_SHELL__:other\\n'; fi";
+// Keep complete reply markers out of the command itself. Some SSH wrappers
+// echo the exec request (sometimes even expanding its backslash escapes).
+const PROMPT_SHELL_PROBE: &[u8] = b"if [ -n \"$BASH_VERSION\" ]; then printf '__MEATSHELL_SHELL__:%s\\n' bash; elif [ -n \"$ZSH_VERSION\" ]; then printf '__MEATSHELL_SHELL__:%s\\n' zsh; else printf '__MEATSHELL_SHELL__:%s\\n' other; fi";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuxiliaryChannelKind {
@@ -402,60 +404,135 @@ async fn open_auxiliary_channel(
 /// Read the probe's answer: `Some(Some(shell))` for bash / zsh, `Some(None)`
 /// for any other shell, `None` while the output is still inconclusive.
 fn prompt_setup_supported(probe_output: &str) -> Option<Option<PromptShell>> {
-    if probe_output.contains("__MEATSHELL_SHELL__:bash") {
-        Some(Some(PromptShell::Bash))
-    } else if probe_output.contains("__MEATSHELL_SHELL__:zsh") {
-        Some(Some(PromptShell::Zsh))
-    } else if probe_output.contains("__MEATSHELL_SHELL__:other") {
-        Some(None)
-    } else {
-        None
+    // A banner may run straight into the marker. Require printf's actual line
+    // ending before accepting the value, even at an SSH packet boundary.
+    probe_output.split_inclusive('\n').find_map(|line| {
+        let (_, reply) = line.rsplit_once("__MEATSHELL_SHELL__:")?;
+        match reply {
+            "bash\n" | "bash\r\n" => Some(Some(PromptShell::Bash)),
+            "zsh\n" | "zsh\r\n" => Some(Some(PromptShell::Zsh)),
+            "other\n" | "other\r\n" => Some(None),
+            _ => None,
+        }
+    })
+}
+
+/// A login script can print an arbitrarily long banner before the answer.
+/// Only a partial marker needs to survive between reads (#606).
+fn feed_prompt_probe(tail: &mut Vec<u8>, data: &[u8]) -> Option<Option<PromptShell>> {
+    const OVERLAP: usize = b"__MEATSHELL_SHELL__:other\r\n".len() - 1;
+    for chunk in data.chunks(256) {
+        tail.extend_from_slice(chunk);
+        if let Some(answer) = prompt_setup_supported(&String::from_utf8_lossy(tail)) {
+            return Some(answer);
+        }
+        tail.drain(..tail.len().saturating_sub(OVERLAP));
     }
+    None
+}
+
+async fn read_prompt_probe(
+    messages: impl futures::Stream<Item = ChannelMsg>,
+    deadline: tokio::time::Instant,
+    session_id: &str,
+) -> Option<PromptShell> {
+    use futures::StreamExt;
+
+    // Keep the answer outside the timed future. Some servers reuse channel
+    // IDs aggressively, so still drain through CHANNEL_CLOSE (even after EOF)
+    // before opening the PTY, up to the original probe deadline.
+    let mut answer = None;
+    let mut exec_rejected = false;
+    let mut bytes_seen = 0usize;
+    let drain = async {
+        let mut messages = std::pin::pin!(messages);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        while let Some(message) = messages.next().await {
+            // Stderr can arrive in the middle of a split stdout marker.
+            let (tail, data) = match message {
+                ChannelMsg::Data { data } => (&mut stdout, data),
+                ChannelMsg::ExtendedData { data, .. } => (&mut stderr, data),
+                // exec(true, ...) queues the request. Its reply arrives here.
+                ChannelMsg::Failure => {
+                    exec_rejected = true;
+                    continue;
+                }
+                ChannelMsg::Close => break,
+                _ => continue,
+            };
+            bytes_seen += data.len();
+            if !exec_rejected && answer.is_none() {
+                answer = feed_prompt_probe(tail, &data);
+            }
+        }
+    };
+    let timed_out = tokio::time::timeout_at(deadline, drain).await.is_err();
+    if exec_rejected {
+        tracing::warn!(
+            "[SESSION_START] id={session_id} stage=shell-probe reason=exec-rejected bytes={bytes_seen}"
+        );
+        return None;
+    }
+    let marker = match answer {
+        Some(Some(PromptShell::Bash)) => "bash",
+        Some(Some(PromptShell::Zsh)) => "zsh",
+        Some(None) => "other",
+        None => "none",
+    };
+    if timed_out || answer.is_none() {
+        let reason = match (timed_out, answer) {
+            (true, Some(_)) => "close-timeout",
+            (true, None) => "marker-timeout",
+            _ => "missing-marker",
+        };
+        tracing::warn!(
+            "[SESSION_START] id={session_id} stage=shell-probe reason={reason} marker={marker} bytes={bytes_seen}"
+        );
+    } else {
+        tracing::info!(
+            "[SESSION_START] id={session_id} stage=shell-probe marker={marker} bytes={bytes_seen}"
+        );
+    }
+    answer.flatten()
 }
 
 /// Probe the login shell through a separate exec channel so unsupported shells
 /// never see the long interactive prompt-integration command. In particular,
 /// BusyBox ash (used by OpenWrt) ignores `PROMPT_COMMAND`; injecting into its
 /// line editor only risks a visible partial command or continuation prompt.
-async fn remote_supports_prompt_setup(handle: &Handle<ClientHandler>) -> Option<PromptShell> {
-    let probe = async {
-        let mut channel = handle.channel_open_session().await.ok()?;
-        channel.exec(true, PROMPT_SHELL_PROBE).await.ok()?;
+async fn remote_supports_prompt_setup(
+    handle: &Handle<ClientHandler>,
+    session_id: &str,
+) -> Option<PromptShell> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let start = async {
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|_| "open-failed")?;
+        channel
+            .exec(true, PROMPT_SHELL_PROBE)
+            .await
+            .map_err(|_| "exec-failed")?;
         let _ = channel.eof().await;
-
-        let mut output = String::new();
-        let mut supported: Option<Option<PromptShell>> = None;
-        // Drain the channel fully, including the server's CHANNEL_CLOSE. Do not
-        // return as soon as the marker is seen (the old code dropped the Channel
-        // mid-flight) and do not just send `channel.close()` without awaiting the
-        // peer's confirmation: some servers reuse channel IDs aggressively and
-        // will tear down the *next* channel (the interactive shell) if it is
-        // opened while this one is still being torn down. Draining to Close
-        // serializes the teardown and avoids that race.
-        while let Some(message) = channel.wait().await {
-            match message {
-                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    if supported.is_none() {
-                        output.push_str(&String::from_utf8_lossy(&data));
-                        if let Some(s) = prompt_setup_supported(&output) {
-                            supported = Some(s);
-                        } else if output.len() > 256 {
-                            supported = Some(None);
-                        }
-                    }
-                }
-                ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        supported
+        Ok(channel)
     };
-
-    tokio::time::timeout(std::time::Duration::from_millis(1000), probe)
+    let channel = match tokio::time::timeout_at(deadline, start)
         .await
-        .ok()
-        .flatten()
-        .flatten()
+        .unwrap_or(Err("start-timeout"))
+    {
+        Ok(channel) => channel,
+        Err(reason) => {
+            tracing::warn!("[SESSION_START] id={session_id} stage=shell-probe reason={reason}");
+            return None;
+        }
+    };
+    let messages = futures::stream::unfold(channel, |mut channel| async move {
+        let message = channel.wait().await?;
+        Some((message, channel))
+    });
+    read_prompt_probe(messages, deadline, session_id).await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2460,9 +2537,13 @@ async fn run_session(
     // interactive channel exists, so ash/dash/fish/unknown shells never receive
     // (and therefore can never display or get stuck parsing) the setup command.
     let prompt_shell = if session.disable_shell_integration {
+        tracing::info!(
+            "[SESSION_START] id={} stage=shell-probe reason=disabled-by-session",
+            session.id
+        );
         None
     } else {
-        remote_supports_prompt_setup(&handle).await
+        remote_supports_prompt_setup(&handle, &session.id).await
     };
     let prompt_setup_supported = prompt_shell.is_some();
 
@@ -2738,14 +2819,21 @@ async fn run_session(
                     // the shell has been quiet at a prompt-like row for
                     // PROMPT_SETUP_SETTLE, so its line editor gets the command.
                     prompt_injected = true;
-                    suppress_echo = true;
-                    suppress_deadline = Some(tokio::time::Instant::now() + PROMPT_SETUP_TIMEOUT);
                     setup_current_line.clear();
                     // The shell prints its prompt again once the setup returns.
                     // Clear the copy already on screen so it isn't drawn twice
                     // (the echoed command in between is buffered and dropped).
                     let _ = events.send(SessionEvent::Output("\r\x1b[2K".into()));
-                    let _ = channel.data(prompt_setup.as_bytes()).await;
+                    if channel.data(prompt_setup.as_bytes()).await.is_ok() {
+                        suppress_echo = true;
+                        suppress_deadline = Some(tokio::time::Instant::now() + PROMPT_SETUP_TIMEOUT);
+                        tracing::info!("[SESSION_START] id={} stage=shell-setup-sent", session.id);
+                    } else {
+                        tracing::warn!(
+                            "[SESSION_START] id={} stage=shell-setup reason=write-failed",
+                            session.id
+                        );
+                    }
                 }
                 // Otherwise keep waiting: the next output chunk re-arms the
                 // deadline. If the row never looks like a prompt the session
@@ -2761,7 +2849,7 @@ async fn run_session(
                 if suppress_echo {
                     suppress_echo = false;
                     tracing::warn!(
-                        "[SESSION_START] id={} shell integration setup did not complete within {:?}; showing output without it",
+                        "[SESSION_START] id={} stage=shell-setup reason=ready-timeout shell integration setup did not complete within {:?}; showing output without it",
                         session.id,
                         PROMPT_SETUP_TIMEOUT
                     );
@@ -3107,12 +3195,13 @@ async fn run_session(
                         // buffer remains bounded while preserving split markers.
                         let mut text = if suppress_echo {
                             echo_buf.push_str(&chunk);
-                        if let Some(tail) = take_after_prompt_setup_done(&mut echo_buf) {
-                            suppress_echo = false;
-                            suppress_deadline = None;
-                            late_prompt_echo_pending = false;
-                            tail
-                        } else {
+                            if let Some(tail) = take_after_prompt_setup_done(&mut echo_buf) {
+                                suppress_echo = false;
+                                suppress_deadline = None;
+                                late_prompt_echo_pending = false;
+                                tracing::info!("[SESSION_START] id={} stage=shell-setup-ready", session.id);
+                                tail
+                            } else {
                                 bound_prompt_setup_echo(&mut echo_buf);
                                 continue; // keep buffering; show nothing yet
                             }
@@ -5068,6 +5157,151 @@ mod keepalive_tests {
         // setting must still map to 1.
         assert_eq!(keepalive_params(true, 1, 0), (Some(Duration::from_secs(5)), 1));
         assert_eq!(keepalive_params(true, 99_999, 99), (Some(Duration::from_secs(300)), 9));
+    }
+}
+
+#[cfg(test)]
+mod prompt_probe_tests {
+    use super::{
+        feed_prompt_probe, read_prompt_probe, ChannelMsg, PromptShell, PROMPT_SHELL_PROBE,
+    };
+    use futures::{stream, StreamExt};
+    use tokio::time::{Duration, Instant};
+
+    #[test]
+    fn long_banner_and_marker_work_at_every_packet_boundary() {
+        for (reply, expected) in [
+            ("bash\n", Some(PromptShell::Bash)),
+            ("zsh\r\n", Some(PromptShell::Zsh)),
+            ("other\r\n", None),
+        ] {
+            let output = format!("{}__MEATSHELL_SHELL__:{reply}", "x".repeat(300));
+            for split in 0..=output.len() {
+                let (left, right) = output.as_bytes().split_at(split);
+                let mut tail = Vec::new();
+                let answer = feed_prompt_probe(&mut tail, left)
+                    .or_else(|| feed_prompt_probe(&mut tail, right));
+                assert_eq!(answer, Some(expected), "{reply:?} split at {split}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn echoed_probe_command_cannot_select_bash_before_the_real_reply() {
+        for (reply, expected) in [
+            ("__MEATSHELL_SHELL__:zsh\n", Some(PromptShell::Zsh)),
+            ("__MEATSHELL_SHELL__:other\n", None),
+            ("", None),
+        ] {
+            let messages = stream::iter([
+                ChannelMsg::Data {
+                    data: "x".repeat(300).into(),
+                },
+                ChannelMsg::ExtendedData {
+                    data: PROMPT_SHELL_PROBE.into(),
+                    ext: 1,
+                },
+                ChannelMsg::Data { data: reply.into() },
+                ChannelMsg::Close,
+            ]);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert_eq!(
+                read_prompt_probe(messages, deadline, "test").await,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn probe_waits_for_a_real_line_ending_before_accepting_a_shell() {
+        let mut tail = Vec::new();
+        assert_eq!(
+            feed_prompt_probe(&mut tail, b"__MEATSHELL_SHELL__:bash"),
+            None
+        );
+        assert_eq!(feed_prompt_probe(&mut tail, b"-disabled\n"), None);
+        assert_eq!(
+            feed_prompt_probe(&mut tail, b"__MEATSHELL_SHELL__:bash\\n\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn probe_bounds_unrecognized_output_and_checks_the_middle_of_large_packets() {
+        let mut tail = Vec::new();
+        assert_eq!(feed_prompt_probe(&mut tail, &vec![0xff; 65536]), None);
+        assert!(tail.len() < 32);
+        let output = format!(
+            "{}__MEATSHELL_SHELL__:zsh\n{}",
+            "a".repeat(4096),
+            "b".repeat(4096)
+        );
+        assert_eq!(
+            feed_prompt_probe(&mut tail, output.as_bytes()),
+            Some(Some(PromptShell::Zsh))
+        );
+    }
+
+    #[tokio::test]
+    async fn interleaved_stderr_does_not_break_stdout_and_eof_still_waits_for_close() {
+        let mut messages = [
+            ChannelMsg::Data {
+                data: "__MEATSHELL_".into(),
+            },
+            ChannelMsg::ExtendedData {
+                data: "login warning\n".into(),
+                ext: 1,
+            },
+            ChannelMsg::Data {
+                data: "SHELL__:bash\n".into(),
+            },
+            ChannelMsg::Eof,
+            ChannelMsg::Close,
+        ]
+        .into_iter();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let shell = read_prompt_probe(stream::iter(&mut messages), deadline, "test").await;
+        assert_eq!(shell, Some(PromptShell::Bash));
+        assert_eq!(messages.len(), 0, "must drain through CHANNEL_CLOSE");
+    }
+
+    #[tokio::test]
+    async fn rejected_exec_cannot_enable_setup_and_still_drains_the_channel() {
+        let mut messages = [
+            ChannelMsg::Failure,
+            ChannelMsg::Data {
+                data: "__MEATSHELL_SHELL__:bash\n".into(),
+            },
+            ChannelMsg::Close,
+        ]
+        .into_iter();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let shell = read_prompt_probe(stream::iter(&mut messages), deadline, "test").await;
+        assert_eq!(shell, None);
+        assert_eq!(messages.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn close_timeout_keeps_a_detected_shell_but_never_guesses_one() {
+        for (output, expected) in [
+            ("__MEATSHELL_SHELL__:bash\n", Some(PromptShell::Bash)),
+            ("__MEATSHELL_SHELL__:zsh\n", Some(PromptShell::Zsh)),
+            ("__MEATSHELL_SHELL__:other\n", None),
+            ("__MEATSHELL_SHELL__:ba", None),
+        ] {
+            let messages = stream::iter([ChannelMsg::ExtendedData {
+                data: output.into(),
+                ext: 1,
+            }])
+            .chain(stream::pending()); // Peer never sends Close.
+            let deadline = Instant::now() + Duration::from_millis(10);
+            let probe = read_prompt_probe(messages, deadline, "test");
+            let shell = tokio::time::timeout(Duration::from_secs(1), probe)
+                .await
+                .expect("probe must not block the PTY indefinitely");
+            assert!(Instant::now() >= deadline);
+            assert_eq!(shell, expected, "output: {output}");
+        }
     }
 }
 
