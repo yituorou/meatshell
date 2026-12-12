@@ -684,6 +684,12 @@ msgstr "DOMAIN\\user or user@domain"
 msgid "Domain (optional)"
 msgstr "Domain (optional)"
 
+msgid "Use system RDP client (mstsc / FreeRDP)"
+msgstr "Use system RDP client (mstsc / FreeRDP)"
+
+msgid "Open in Windows Remote Desktop (mstsc) on Windows or FreeRDP on Linux/macOS instead of the built-in tab."
+msgstr "Open in Windows Remote Desktop (mstsc) on Windows or FreeRDP on Linux/macOS instead of the built-in tab."
+
 
 
 
