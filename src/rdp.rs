@@ -59,14 +59,7 @@ struct Account<'a> {
 }
 
 /// A started remote desktop client: the process that owns the session window,
-/// plus what the tab card shows about it.
-///
-/// Nothing opens an external client any more — the tab paints the desktop
-/// itself — so this and `spawn` below have no callers. They stay because the
-/// command line they build is the same one `preview_args` shows in the session
-/// dialog, and the next entry point for "open in the system client" starts
-/// here rather than from scratch.
-#[allow(dead_code)]
+/// plus what logs and status messages show about it.
 pub(crate) struct Client {
     pub(crate) child: std::process::Child,
     /// The binary owning the desktop window (`mstsc`, `xfreerdp3`, …).
@@ -75,11 +68,8 @@ pub(crate) struct Client {
     pub(crate) target: String,
 }
 
-/// Start the system remote desktop client for `session`.
-///
-/// The caller owns the returned child: it is expected to wait for it (so the
-/// tab knows when the window closed) and to kill it when the tab goes away.
-#[allow(dead_code)]
+/// Start the system remote desktop client for `session` (`mstsc` on Windows,
+/// FreeRDP on Linux/macOS).
 pub(crate) fn spawn(session: &Session) -> Result<Client, String> {
     let (target, _) = labels(session);
     with_account(session, |account_details| {
@@ -1422,5 +1412,21 @@ mod tests {
             Ok(())
         );
         assert!(credman::delete_domain_password(&target));
+    }
+
+    #[test]
+    fn rdp_use_system_client_defaults_false_and_round_trips() {
+        let legacy: Session = serde_json::from_str(
+            r#"{"id":"rdp-1","name":"Win","host":"10.0.0.1","port":3389,"user":"admin","kind":"rdp"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.rdp_use_system_client);
+
+        let mut session = Session::new("Win", "10.0.0.1", 3389, "admin");
+        session.kind = crate::config::SessionKind::Rdp;
+        session.rdp_use_system_client = true;
+        let json = serde_json::to_string(&session).unwrap();
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        assert!(loaded.rdp_use_system_client);
     }
 }
