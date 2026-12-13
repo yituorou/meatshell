@@ -214,6 +214,7 @@ pub(super) fn wire_interface_toggles(
     // Interface setting: always ask where to save on download (#87). Read live
     // by the download handler from the window property, so just set + persist.
     window.set_download_always_ask(store.borrow().download_always_ask());
+    window.set_download_resume(store.borrow().download_resume());
     window.set_paste_confirm_enabled(store.borrow().paste_confirm_enabled());
     window.set_right_click_copy(store.borrow().right_click_copy());
     window.set_osc52_clipboard(store.borrow().osc52_clipboard_enabled());
@@ -269,6 +270,14 @@ pub(super) fn wire_interface_toggles(
         window.on_set_download_always_ask(move |ask| {
             let mut s = store.borrow_mut();
             s.set_download_always_ask(ask);
+            let _ = s.save();
+        });
+    }
+    {
+        let store = store.clone();
+        window.on_set_download_resume(move |enabled| {
+            let mut s = store.borrow_mut();
+            s.set_download_resume(enabled);
             let _ = s.save();
         });
     }

@@ -2367,6 +2367,14 @@ impl ConfigStore {
         self.cache.download_always_ask = ask;
     }
 
+    pub fn download_resume(&self) -> bool {
+        self.cache.download_resume
+    }
+
+    pub fn set_download_resume(&mut self, enabled: bool) {
+        self.cache.download_resume = enabled;
+    }
+
     // ── Session groups / folders (#41) ────────────────────────────────────
 
     /// Explicit groups (empty folders included). "default" is implicit.

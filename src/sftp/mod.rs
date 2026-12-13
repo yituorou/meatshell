@@ -1,3 +1,4 @@
+mod partial;
 #[path = "impls/elevation.rs"]
 mod elevation;
 #[path = "impls/sftp.rs"]

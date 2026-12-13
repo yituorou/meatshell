@@ -831,6 +831,7 @@ export component InterfacePanel inherits Rectangle {
     in-out property <bool> webdav-accept-invalid-certs;
     in-out property <string> webdav-status;
     in-out property <bool> download-always-ask;
+    in-out property <bool> download-resume;
     in-out property <bool> session-log-enabled;
     in property <string> session-log-dir;
     in property <bool> session-log-dir-custom;
@@ -1016,6 +1017,7 @@ export component InterfacePanel inherits Rectangle {
     callback webdav-upload();
     callback webdav-download();
     callback set-download-always-ask(bool);
+    callback set-download-resume(bool);
     callback set-session-log-enabled(bool);
     callback pick-session-log-dir();
     callback reset-session-log-dir();
@@ -3084,10 +3086,20 @@ export component InterfacePanel inherits Rectangle {
                     desc: root.lang-en
                         ? "Every download prompts for a location instead of using the preset folder."
                         : "每次下载都询问保存位置,而不是直接存到预设下载目录。";
-                    show-divider: false;
                     Switch {
                         on: root.download-always-ask;
                         toggled(v) => { root.download-always-ask = v; root.set-download-always-ask(v); }
+                    }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Resume SFTP downloads" : "SFTP 断点续传";
+                    desc: root.lang-en
+                        ? "Keep .filepart files on interruption. Download again to the same folder to resume."
+                        : "中断或取消时保留 .filepart 文件，再次下载到同一目录即可续传。";
+                    show-divider: false;
+                    Switch {
+                        on: root.download-resume;
+                        toggled(v) => { root.download-resume = v; root.set-download-resume(v); }
                     }
                 }
             }

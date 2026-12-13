@@ -935,7 +935,9 @@ export component AppWindow inherits Window {
     callback toggle-zen-key();
     // Always ask where to save on each download (#87); default off.
     in-out property <bool> download-always-ask: false;
+    in-out property <bool> download-resume: false;
     callback set-download-always-ask(bool);        // apply + persist
+    callback set-download-resume(bool);        // apply + persist
     // Session logging (#265): global default + where files go.
     in-out property <bool> session-log-enabled: false;
     in-out property <string> session-log-dir;          // effective folder
@@ -5943,6 +5945,7 @@ export component AppWindow inherits Window {
                     webdav-accept-invalid-certs <=> root.webdav-accept-invalid-certs;
                     webdav-status <=> root.webdav-status;
                     download-always-ask <=> root.download-always-ask;
+                    download-resume <=> root.download-resume;
                     session-log-enabled <=> root.session-log-enabled;
                     session-log-dir: root.session-log-dir;
                     session-log-dir-custom: root.session-log-dir-custom;
@@ -6076,6 +6079,7 @@ export component AppWindow inherits Window {
                     webdav-upload => { root.webdav-upload(); }
                     webdav-download => { root.webdav-download(); }
                     set-download-always-ask(v) => { root.set-download-always-ask(v); }
+                    set-download-resume(v) => { root.set-download-resume(v); }
                     set-session-log-enabled(v) => { root.set-session-log-enabled(v); }
                     pick-session-log-dir => { root.pick-session-log-dir(); }
                     reset-session-log-dir => { root.reset-session-log-dir(); }
