@@ -123,11 +123,12 @@ impl Bridge {
     }
 
     /// Handle whatever the clipboard and the remote asked for. UI thread only.
+    ///
+    /// Only the macOS backend is driven from here: `LinuxClipboard` runs its
+    /// own clipboard thread and has nothing to poll.
     pub(crate) fn poll(&mut self) {
         #[cfg(target_os = "macos")]
         self.mac.poll();
-        #[cfg(target_os = "linux")]
-        self.linux.poll();
     }
 
     /// Whether a short poll interval is worthwhile right now.
@@ -136,11 +137,7 @@ impl Bridge {
         {
             return self.mac.needs_poll();
         }
-        #[cfg(target_os = "linux")]
-        {
-            return self.linux.needs_poll();
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(target_os = "macos"))]
         {
             false
         }

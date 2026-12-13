@@ -1275,7 +1275,7 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
     // registered either way — with no folder it simply announces no device —
     // so the connector's type stays the same on both paths.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut connector = connector.with_static_channel(drive_channel(config.share.as_deref()));
+    let connector = connector.with_static_channel(drive_channel(config.share.as_deref()));
     // The clipboard channel. It is also what makes "drag a file out of the
     // remote window" possible at all: the remote's drag publishes the file list
     // on the clipboard, and the platform backend turns it into local file URLs
@@ -1285,6 +1285,9 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
         Some(link) => connector.with_static_channel(cliprdr_channel(&link.factory)),
         None => connector,
     };
+    // Windows has neither channel, so nothing above rebinds it as mutable.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let mut connector = connector;
     let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector)
         .map_err(|error| format!("{}: {}", t("握手失败", "the handshake failed"), error.report()))?;
 
