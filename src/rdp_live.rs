@@ -55,11 +55,30 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// that will never offer it.
 const RESIZE_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a size switch may take before it is worth a line in the log. A
+/// renegotiation is a handful of round trips; this is the point where a server
+/// that is not going to answer is worth naming.
+const REACTIVATION_WARN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// When the desktop takes longer than this to come back at the new size, the
+/// session is over: the whole connection is parked on that exchange, so the tab
+/// shows neither a picture that moves nor a cursor that goes anywhere. Handing
+/// the tab a failed card lets the user reconnect instead of typing into a void.
+const REACTIVATION_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The most input kept while the desktop renegotiates its size. A switch takes
+/// a few dozen milliseconds, so this only bounds a pathological burst.
+const MAX_DEFERRED_INPUT: usize = 256;
+
 /// The smallest gap between two pushes. It is not a frame-rate limit: a tail is
 /// the end of one repaint, and publishing it immediately lets the frame rate
 /// follow the server instead of a client-side clock. This only stops one burst
 /// from being announced twice before the reader has moved on.
 const FRAME_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(4);
+
+/// How often the clipboard channel's own expiries are driven. IronRDP suggests
+/// five seconds; locks and transfers time out after sixty.
+const CLIPBOARD_TIMEOUT_TICK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A frame normally waits for the end of the burst it belongs to. Past this age
 /// it goes out anyway: a stream that never pauses (video, a progress bar in a
@@ -72,6 +91,13 @@ const FRAME_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(16)
 pub(crate) struct Config {
     pub(crate) host: String,
     pub(crate) port: u16,
+    /// The local folder to hand the far side as a disk (`src/rdp_share.rs`).
+    /// `None` opens the session without drive redirection.
+    pub(crate) share: Option<std::path::PathBuf>,
+    /// The clipboard bridge for this connection (`src/rdp_clip.rs`): a factory
+    /// for the channel's backend plus the queue of messages the UI-thread
+    /// clipboard produces. `None` opens the session without a clipboard.
+    pub(crate) clipboard: Option<crate::rdp_clip::Link>,
     pub(crate) user: String,
     pub(crate) domain: String,
     pub(crate) password: String,
@@ -242,7 +268,7 @@ pub(crate) fn connect(
 }
 
 fn run(
-    config: Config,
+    mut config: Config,
     frame: &Mutex<Frame>,
     requests: Receiver<Input>,
     on_event: &dyn Fn(Event),
@@ -274,6 +300,12 @@ fn run(
         width,
         height,
     );
+    // The clipboard queue belongs to this connection; the UI thread keeps the
+    // platform side and no longer needs the receiving end.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let clipboard = config.clipboard.take().map(|link| link.messages);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let clipboard = None;
     // A resize makes the server start the connection sequence over from the
     // capability exchange, so the factory that builds it is kept for the whole
     // session.
@@ -283,7 +315,7 @@ fn run(
         result.user_channel_id,
     );
     report_end(
-        session_loop(frame, on_event, result, framed, image, requests, activation, meter),
+        session_loop(frame, on_event, result, framed, image, requests, activation, meter, clipboard),
         &config.host,
         on_event,
     );
@@ -329,6 +361,11 @@ fn session_loop(
     requests: Receiver<Input>,
     activation: ConnectionActivationFactory,
     meter: &Meter,
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        allow(unused_variables)
+    )]
+    clipboard: Option<std::sync::mpsc::Receiver<ironrdp_cliprdr::backend::ClipboardMessage>>,
 ) -> Result<End, String> {
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
@@ -342,9 +379,18 @@ fn session_loop(
     }
     .build();
 
+    // What the server allows for a repaint on demand, negotiated once at logon.
+    // After a size switch the far side need not redraw what it thinks is
+    // unchanged, so this is the only way to get a whole desktop back.
+    let (refresh_rect_support, suppress_output_support) =
+        (result.refresh_rect_support, result.suppress_output_support);
+
     let mut last_push = std::time::Instant::now() - FRAME_MIN_GAP;
     // When the oldest unpainted change arrived, if there is one.
     let mut pending: Option<std::time::Instant> = None;
+    // The frame the shared buffer was last given, so a decoded image that changed
+    // shape underneath it can be noticed.
+    let mut frame_size = (image.width(), image.height());
     let (io_channel_id, user_channel_id) = (activation.io_channel_id(), activation.user_channel_id());
     // The size the tab wants, until the server has been told about it.
     let mut wanted: Option<(u16, u16)> = None;
@@ -353,12 +399,55 @@ fn session_loop(
     // cannot be decoded until it has run to the end.
     let mut reactivation: Option<ironrdp_connector::connection_activation::ConnectionActivationSequence> =
         None;
+    // When that renegotiation began, and whether it has been complained about —
+    // a switch that never finishes is invisible on screen but fatal to input.
+    let mut reactivating_since = std::time::Instant::now();
+    let mut reactivation_warned = false;
+    // Input the user produced while the desktop was renegotiating. The share id
+    // it would be encoded with is not valid until the sequence finalizes, so it
+    // is held here — dropping it made every click during a window resize land
+    // on nothing.
+    let mut deferred: Vec<Input> = Vec::new();
+    // Locks and file transfers inside the clipboard channel expire on their own
+    // clock, which only moves when it is driven.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut clipboard_driven = std::time::Instant::now();
 
     loop {
+        // Clipboard first: a paste the user just made should not wait behind a
+        // frame, and a read Finder is blocking on should be answered at once.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(messages) = clipboard.as_ref() {
+            service_clipboard(messages, &mut stage, &mut framed, meter)?;
+            if clipboard_driven.elapsed() >= CLIPBOARD_TIMEOUT_TICK {
+                drive_clipboard_timeouts(&mut stage, &mut framed, meter)?;
+                clipboard_driven = std::time::Instant::now();
+            }
+        }
+
+        // A renegotiation that never finishes parks the whole session: input is
+        // held back, the far side sends nothing, and the tab looks alive while
+        // nothing it receives does anything. Say so once, then end the session
+        // so the card can offer a reconnect.
+        if reactivation.is_some() {
+            let stalled = reactivating_since.elapsed();
+            if !reactivation_warned && stalled >= REACTIVATION_WARN {
+                reactivation_warned = true;
+                tracing::warn!("rdp: the desktop has not finished switching size after {stalled:?}");
+            }
+            if stalled >= REACTIVATION_GIVE_UP {
+                return Err(t(
+                    "调整远程桌面大小时连接停滞",
+                    "the remote desktop stalled while switching size",
+                )
+                .to_string());
+            }
+        }
+
         // Input first: a keystroke typed now should not wait for the next frame.
         // Everything queued is sent as one batch, so a drag does not turn into
         // one TLS record per pixel.
-        let mut batch = Vec::new();
+        let mut batch = std::mem::take(&mut deferred);
         loop {
             match requests.try_recv() {
                 Ok(input) => merge(&mut batch, input),
@@ -368,36 +457,57 @@ fn session_loop(
             }
         }
 
-        // While the connection sequence is being renegotiated the share id the
-        // input is encoded with is no longer valid, so the batch waits it out.
-        if reactivation.is_some() {
-            batch.clear();
-        }
-
         let mut events = Vec::new();
-        for input in batch {
-            match input {
-                Input::Resize { width, height } => {
-                    wanted = Some((width, height));
-                    wanted_at = std::time::Instant::now();
-                }
-                other => events.extend(encode(other, &mut stage, &mut image)),
+        if reactivation.is_some() {
+            // While the connection sequence is being renegotiated the share id
+            // the input is encoded with is no longer valid, so the batch waits
+            // it out — held, not dropped: a click made while the window is
+            // dragged to a new size must still land once the desktop is back.
+            for input in batch.drain(..) {
+                merge(&mut deferred, input);
             }
-        }
-        if !events.is_empty() {
-            let outputs = stage
-                .process_fastpath_input(&mut image, &events)
-                .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
-            write_frames(outputs, &mut framed, meter)?;
-            if copy_damage(&mut stage, &image, frame) && pending.is_none() {
-                pending = Some(std::time::Instant::now());
+            if deferred.len() > MAX_DEFERRED_INPUT {
+                deferred.drain(..deferred.len() - MAX_DEFERRED_INPUT);
+            }
+        } else {
+            for input in batch {
+                match input {
+                    Input::Resize { width, height } => {
+                        // A desktop that is already that size needs no
+                        // renegotiation: the request may have been made before
+                        // the last switch, which settled on this very size.
+                        if (image.width(), image.height()) != (width, height) {
+                            wanted = Some((width, height));
+                            wanted_at = std::time::Instant::now();
+                        }
+                    }
+                    other => events.extend(encode(other, &mut stage, &mut image)),
+                }
+            }
+            if !events.is_empty() {
+                let outputs = stage
+                    .process_fastpath_input(&mut image, &events)
+                    .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
+                write_frames(outputs, &mut framed, meter)?;
+                if copy_damage(&mut stage, &image, frame) && pending.is_none() {
+                    pending = Some(std::time::Instant::now());
+                }
             }
         }
 
         // The desktop follows the shape of the tab. The frame is not reallocated
         // here: only the server's Deactivate All PDU, handled below, says that
         // the new size actually took effect.
-        if let Some((width, height)) = wanted {
+        //
+        // Nothing is asked for while the connection sequence is being
+        // renegotiated: the Display Control channel is mid-handshake, and a
+        // second monitor layout sent there is what left a session waiting for a
+        // reply the server had already stopped sending.
+        if reactivation.is_some() {
+            // Whatever is waiting goes out when the desktop is back, and the
+            // clock behind "this server cannot resize" starts then, not now.
+            wanted_at = std::time::Instant::now();
+        } else if let Some((width, height)) = wanted {
             // The channel opens a moment after the logon, so a size asked for
             // too early waits for it instead of being dropped.
             if stage.display_control_ready() == Some(true) {
@@ -481,7 +591,7 @@ fn session_loop(
             } = state
             {
                 let (width, height) = (desktop_size.width, desktop_size.height);
-                stage.reactivate(
+                let reactivated = stage.reactivate(
                     io_channel_id,
                     user_channel_id,
                     share_id,
@@ -489,12 +599,41 @@ fn session_loop(
                     pointer_software_rendering,
                     static_channel_chunk_size,
                 );
+                if !reactivated {
+                    // The stage kept the old share id and channel state; the
+                    // session goes on, but every input is now addressed to a
+                    // desk the server no longer knows about.
+                    tracing::warn!("rdp: the server announced an invalid channel chunk size");
+                }
                 resize_image(&mut image, frame, width, height);
+                frame_size = (width, height);
+                // The local picture is the old desktop stretched into the new
+                // shape, and the far side need not repaint what it thinks is
+                // unchanged. Asking for the whole desktop is what turns that
+                // stand-in into the real thing — without it the tab can sit on
+                // a stale frame, where a click looks like it did nothing.
+                match stage.request_full_redraw(
+                    width,
+                    height,
+                    refresh_rect_support,
+                    suppress_output_support,
+                ) {
+                    Ok(requests) => {
+                        for request in requests {
+                            framed.write_all(&request).map_err(write_error)?;
+                            meter.sent(request.len());
+                        }
+                    }
+                    Err(error) => tracing::warn!("rdp: cannot ask for a repaint: {error}"),
+                }
                 reactivation = None;
                 tracing::debug!("rdp: desktop is now {width}x{height}");
-                // The geometry alone is announced: the buffer now holds the old
-                // picture stretched to the new shape, which is exactly what the
-                // tab was already showing, so there is nothing to push.
+                // The buffer now holds the old picture stretched to the new
+                // shape, which is what the tab was already showing — but the
+                // tab still holds the *old* buffer, and the size it reads off
+                // it is what the pointer is mapped through. Handing over the
+                // new one is what keeps the geometry and the picture the same.
+                pending = Some(std::time::Instant::now());
                 on_event(Event::Resized { width, height });
             } else if sequence.connection_activation_state().is_terminal() {
                 // Redirection or an outright failure: the session cannot go on.
@@ -514,6 +653,41 @@ fn session_loop(
             })?;
 
         let mut terminated = false;
+        // The graphics pipeline answers a resolution request with
+        // `ResetGraphics`, which resizes the decoded image in place — cleared —
+        // and never sends a Deactivate All (MS-RDPEDISP 1.3). The shared frame,
+        // the tab's desktop size and the pointer mapping all hang off this
+        // buffer: left alone, the frame keeps the old geometry, every later
+        // update is refused as out of bounds, and clicks are mapped to a desktop
+        // that no longer exists — the picture freezes and nothing responds
+        // (#647). Taking the cleared pixels instead shows a black desktop until
+        // the far side repaints, so the old picture is stretched into the new
+        // shape and the repaint replaces it.
+        let (image_width, image_height) = (image.width(), image.height());
+        if (image_width, image_height) != frame_size && image_width > 0 && image_height > 0 {
+            stretch_image(frame, image_width, image_height);
+            frame_size = (image_width, image_height);
+            match stage.request_full_redraw(
+                image_width,
+                image_height,
+                refresh_rect_support,
+                suppress_output_support,
+            ) {
+                Ok(requests) => {
+                    for request in requests {
+                        framed.write_all(&request).map_err(write_error)?;
+                        meter.sent(request.len());
+                    }
+                }
+                Err(error) => tracing::warn!("rdp: cannot ask for a repaint: {error}"),
+            }
+            tracing::debug!("rdp: the graphics pipeline switched to {image_width}x{image_height}");
+            pending = Some(std::time::Instant::now());
+            on_event(Event::Resized {
+                width: image_width,
+                height: image_height,
+            });
+        }
         for output in &outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(frame) => {
@@ -528,10 +702,33 @@ fn session_loop(
                 // becomes known once the sequence finalizes.
                 ActiveStageOutput::DeactivateAll => {
                     if reactivation.is_none() {
+                        tracing::debug!("rdp: the server is restarting the connection sequence");
                         reactivation = Some(activation.create());
+                        reactivating_since = std::time::Instant::now();
+                        reactivation_warned = false;
                     }
                 }
                 ActiveStageOutput::Terminate(_) => terminated = true,
+                // A layout the far side announces on its own — a display that
+                // changed on the remote machine, or a resize this client asked
+                // for that the server applied without restarting the sequence.
+                // The pointer is mapped through the desktop's size, so a size
+                // that arrives here and is ignored leaves every click after it
+                // aimed at a desktop that is no longer there.
+                // The far side reports its own display layout. A change of size
+                // among these is announced ahead of the switching mechanism that
+                // actually carries it out — a deactivation sequence, or a
+                // `ResetGraphics` on the graphics pipeline, both handled above —
+                // so this is only worth saying out loud.
+                ActiveStageOutput::MonitorLayout(monitors) => {
+                    let (width, height) = layout_size(&monitors);
+                    tracing::debug!(
+                        "rdp: the far side announced a {width}x{height} layout, \
+                         the frame is {}x{}",
+                        image.width(),
+                        image.height()
+                    );
+                }
                 other => {
                     if let Some(pointer) = pointer_change(other) {
                         on_event(Event::Pointer(pointer));
@@ -594,18 +791,36 @@ fn ask_for_size(
 /// Give the decoded desktop and the shared frame the size the server switched
 /// to, carrying the picture that is on screen into the new geometry.
 ///
-/// The buffer is not cleared: the server repaints after the switch, but its
-/// updates need not cover everything it thinks is unchanged, and every square
-/// it leaves alone would show as a black band — for a moment at best, for the
-/// rest of the session at worst. Stretching the old frame in, exactly the way
-/// the tab stretches it, means an unpainted area shows the desktop as it was
-/// instead of the inside of a letterbox.
+/// Used for a deactivation sequence, where the stage hands back a brand-new
+/// buffer: nothing of the old desktop survives in it, so the old frame is all
+/// there is to show until the far side repaints.
 fn resize_image(image: &mut DecodedImage, frame: &Mutex<Frame>, width: u16, height: u16) {
     *image = DecodedImage::new(
         ironrdp_graphics::image_processing::PixelFormat::RgbA32,
         width,
         height,
     );
+    stretch_image(frame, width, height);
+}
+
+/// Give the shared frame a new geometry, carrying the picture on screen into it.
+///
+/// The buffer is not cleared: the server repaints after the switch, but its
+/// updates need not cover everything it thinks is unchanged, and every square
+/// it leaves alone would show as a black band — for a moment at best, for the
+/// rest of the session at worst. Stretching the old frame in, exactly the way
+/// the tab stretches it, means an unpainted area shows the desktop as it was
+/// instead of the inside of a letterbox.
+///
+/// This is also what a `ResetGraphics` needs: the stage resizes the decoded
+/// image in place and **clears it**, and the first repaint arrives a frame or
+/// more later. Copying that cleared image — as this did — published a black
+/// desktop for as long as the far side took to send one full frame, which on a
+/// large screen over H.264 is plainly visible while dragging a window edge
+/// (#647). Whatever the repaint paints is blitted over the stretch by
+/// `copy_damage`, and ironrdp widens the first update after a reset to the whole
+/// desktop, so the stand-in never outlives the real thing.
+fn stretch_image(frame: &Mutex<Frame>, width: u16, height: u16) {
     let Ok(mut frame) = frame.lock() else {
         return;
     };
@@ -779,6 +994,28 @@ fn encode(input: Input, stage: &mut ActiveStage, image: &mut DecodedImage) -> Ve
     }
 }
 
+/// The bounding box of an announced monitor layout, in remote pixels.
+///
+/// RDP measures a monitor's origin from the top-left of the primary one, so a
+/// desktop of several screens is the union of the rectangles; a single screen
+/// is simply its own width and height.
+fn layout_size(monitors: &[ironrdp_pdu::gcc::Monitor]) -> (u16, u16) {
+    let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for monitor in monitors {
+        left = left.min(monitor.left);
+        top = top.min(monitor.top);
+        right = right.max(monitor.right);
+        bottom = bottom.max(monitor.bottom);
+    }
+    if monitors.is_empty() || right <= left || bottom <= top {
+        return (0, 0);
+    }
+    (
+        u16::try_from(right - left).unwrap_or(0),
+        u16::try_from(bottom - top).unwrap_or(0),
+    )
+}
+
 /// Which pointer an output asks for, if it says anything about the pointer.
 ///
 /// `PointerDefault` is the far side saying "show your own pointer", and
@@ -836,18 +1073,60 @@ fn copy_damage(stage: &mut ActiveStage, image: &DecodedImage, frame: &Mutex<Fram
 ///
 /// `DecodedImage` keeps the whole screen with its own stride, so a rectangle's
 /// rows are not contiguous with each other.
+///
+/// A pixel the far side has not painted is left alone. A `ResetGraphics` — what
+/// the graphics pipeline answers a size change with — zero-fills the session
+/// image, and the session then widens the *first* update after it to the whole
+/// image (`ActiveStage::widen_to_full_refresh`). That region is the whole
+/// desktop, but only part of it carries pixels: copying it in full replaces the
+/// stretched picture with black everywhere the far side has not repainted yet,
+/// and a server that then sends only what changed leaves it black for the rest
+/// of the session. Every codec writes an opaque alpha byte (H.264, RemoteFX and
+/// the bitmap paths all do), so four zero bytes are exactly a pixel nobody has
+/// written since the image was cleared, and the pixel already in the frame is
+/// the better answer — it is the desktop as it was, which is what the stretch
+/// put there.
 fn blit(image: &DecodedImage, rect: &InclusiveRectangle, out: &mut [u8]) {
-    let stride = image.stride();
-    let row = usize::from(rect.width()) * image.bytes_per_pixel();
-    let left = usize::from(rect.left) * image.bytes_per_pixel();
+    copy_painted(image.data(), image.stride(), usize::from(image.width()), rect, out);
+}
+
+/// Copy one rectangle out of a buffer of `stride`-byte rows into one of
+/// `width`-pixel rows, leaving alone the pixels the far side has not painted.
+///
+/// A pixel of four zero bytes is one nobody has written since the session image
+/// was cleared — every codec stamps an opaque alpha byte — so the pixel already
+/// in the destination is the better answer. Splitting this out of [`blit`] is
+/// what lets the rule be tested without a live session: only the session can
+/// hand out a `DecodedImage`, and only through the protocol.
+fn copy_painted(source: &[u8], stride: usize, width: usize, rect: &InclusiveRectangle, out: &mut [u8]) {
+    const UNPAINTED: [u8; 4] = [0, 0, 0, 0];
+    let row = usize::from(rect.width()) * 4;
+    let left = usize::from(rect.left) * 4;
     let top = usize::from(rect.top);
     for y in 0..usize::from(rect.height()) {
         let from = (top + y) * stride + left;
-        let to = (top + y) * usize::from(image.width()) * 4 + left;
-        if from + row > image.data().len() || to + row > out.len() {
+        let to = (top + y) * width * 4 + left;
+        if from + row > source.len() || to + row > out.len() {
             return;
         }
-        out[to..to + row].copy_from_slice(&image.data()[from..from + row]);
+        let source = &source[from..from + row];
+        let target = &mut out[to..to + row];
+        // The common case after a reset and before any repaint: the row is
+        // entirely the clears, and it keeps the picture that was there.
+        if source.iter().all(|&byte| byte == 0) {
+            continue;
+        }
+        // A row the repaint only partly covers: the painted pixels go in, the
+        // cleared ones stay as they were.
+        if source.chunks_exact(4).any(|pixel| pixel == UNPAINTED) {
+            for (target, source) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+                if source != UNPAINTED {
+                    target.copy_from_slice(source);
+                }
+            }
+        } else {
+            target.copy_from_slice(source);
+        }
     }
 }
 
@@ -983,8 +1262,29 @@ fn handshake(config: &Config) -> Result<(ConnectionResult, Upgraded), String> {
             Box::new(GraphicsPipeline::new()),
             h264_decoder(),
         ));
-    let mut connector = ClientConnector::new(connector_config(config), client_addr)
-        .with_static_channel(dynamic);
+    let connector = ClientConnector::new(connector_config(config), client_addr)
+        .with_static_channel(dynamic)
+        // [MS-RDPEFS] Appendix A: the far side only speaks RDPDR to a client
+        // that also offers rdpsnd, so the sound channel is announced even
+        // though nothing is played here (`enable_audio_playback` is off). It
+        // answers nothing and drops what arrives.
+        .with_static_channel(SilentSound);
+    // Drive redirection: the folder this tab shares appears on the far side as
+    // a disk, and the drag between it and the remote desktop is a plain file
+    // move the far side performs (`src/rdp_share.rs`). The channel is
+    // registered either way — with no folder it simply announces no device —
+    // so the connector's type stays the same on both paths.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut connector = connector.with_static_channel(drive_channel(config.share.as_deref()));
+    // The clipboard channel. It is also what makes "drag a file out of the
+    // remote window" possible at all: the remote's drag publishes the file list
+    // on the clipboard, and the platform backend turns it into local file URLs
+    // whose bytes Finder pulls on demand (`src/rdp_clip.rs`).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut connector = match config.clipboard.as_ref() {
+        Some(link) => connector.with_static_channel(cliprdr_channel(&link.factory)),
+        None => connector,
+    };
     let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector)
         .map_err(|error| format!("{}: {}", t("握手失败", "the handshake failed"), error.report()))?;
 
@@ -1102,6 +1402,164 @@ impl GraphicsPipelineHandler for GraphicsPipeline {
             self.since = std::time::Instant::now();
         }
     }
+}
+
+/// The channel name the far side knows the sound service by.
+const RDPSND_CHANNEL: ironrdp_pdu::gcc::ChannelName =
+    ironrdp_pdu::gcc::ChannelName::from_static(b"rdpsnd\0\0");
+
+/// The drive this machine announces, and the name Explorer shows for it.
+///
+/// RDPDR allows device ids 1..=26 for drives (`C:`..`Z:`); one is enough here.
+const SHARE_DEVICE_ID: u32 = 1;
+const SHARE_NAME: &str = "meatshell";
+
+/// A sound channel that plays nothing.
+///
+/// It exists only because [MS-RDPEFS] Appendix A<1> has the far side withhold
+/// RDPDR traffic from a client that does not announce rdpsnd. The protocol's
+/// own format negotiation is answered with silence, which leaves the session
+/// with no audio — the same state as `enable_audio_playback: false` below.
+///
+/// [MS-RDPEFS] Appendix A<1>: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpefs/fd28bfd9-dae2-4a78-abe1-b4efa208b7aa
+#[derive(Debug)]
+struct SilentSound;
+
+ironrdp_core::impl_as_any!(SilentSound);
+
+impl ironrdp_svc::SvcProcessor for SilentSound {
+    fn channel_name(&self) -> ironrdp_pdu::gcc::ChannelName {
+        RDPSND_CHANNEL
+    }
+
+    fn process(&mut self, _payload: &[u8]) -> ironrdp_pdu::PduResult<Vec<ironrdp_svc::SvcMessage>> {
+        Ok(Vec::new())
+    }
+}
+
+impl ironrdp_svc::SvcClientProcessor for SilentSound {}
+
+/// The RDPDR channel, serving `share` as a disk to the far side.
+///
+/// With no folder the channel still answers the handshake but announces no
+/// device: the far side then shows no extra disk and everything else about the
+/// session is unchanged.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn drive_channel(share: Option<&std::path::Path>) -> ironrdp_rdpdr::Rdpdr {
+    use ironrdp_rdpdr::{NoopRdpdrBackend, Rdpdr};
+
+    let computer = hostname::get()
+        .ok()
+        .and_then(|name| name.into_string().ok())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| SHARE_NAME.to_owned());
+    let Some(dir) = share else {
+        return Rdpdr::new(Box::new(NoopRdpdrBackend), computer);
+    };
+    tracing::info!(
+        "rdp: sharing {} with the far side as \"{}\"",
+        dir.display(),
+        SHARE_NAME
+    );
+    // The backend resolves every path the far side sends one component at a
+    // time below this directory, rejecting `..` and never following symlinks,
+    // so the share cannot be escaped.
+    let backend = ironrdp_rdpdr_native::backend::NixRdpdrBackend::new(dir.to_string_lossy().into_owned());
+    Rdpdr::new(Box::new(backend), computer)
+        .with_drives(Some(vec![(SHARE_DEVICE_ID, SHARE_NAME.to_owned())]))
+}
+
+/// The CLIPRDR channel, backed by the platform clipboard on the UI thread.
+///
+/// The channel object itself belongs to this (session) thread; only the
+/// platform half stays on the UI thread, reached through the factory's message
+/// queue.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cliprdr_channel(
+    factory: &Box<dyn ironrdp_cliprdr::backend::CliprdrBackendFactory + Send>,
+) -> ironrdp_cliprdr::CliprdrClient {
+    ironrdp_cliprdr::CliprdrClient::new(factory.build_cliprdr_backend())
+}
+
+/// Turn what the UI-thread clipboard produced into CLIPRDR PDUs.
+///
+/// Each [`ClipboardMessage`] is one thing the platform backend wants said on
+/// the wire; the channel answers with the PDUs to send, which go out the same
+/// way every other static-channel message does.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn service_clipboard(
+    messages: &std::sync::mpsc::Receiver<ironrdp_cliprdr::backend::ClipboardMessage>,
+    stage: &mut ActiveStage,
+    framed: &mut Upgraded,
+    meter: &Meter,
+) -> Result<(), String> {
+    use ironrdp_cliprdr::backend::ClipboardMessage;
+
+    loop {
+        let message = match messages.try_recv() {
+            Ok(message) => message,
+            Err(_) => return Ok(()),
+        };
+        let Some(cliprdr) = stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() else {
+            // No channel in this session: drop the queue rather than growing it.
+            return Ok(());
+        };
+        let outgoing = match message {
+            ClipboardMessage::SendInitiateCopy(formats) => cliprdr.initiate_copy(&formats),
+            ClipboardMessage::SendFormatData(response) => cliprdr.submit_format_data(response),
+            ClipboardMessage::SendInitiatePaste(format) => cliprdr.initiate_paste(format),
+            ClipboardMessage::SendFileContentsRequest(request) => {
+                cliprdr.request_file_contents(request)
+            }
+            ClipboardMessage::SendFileContentsResponse(response) => {
+                cliprdr.submit_file_contents(response)
+            }
+            ClipboardMessage::SendInitiateFileCopy(files) => cliprdr.initiate_file_copy(files),
+            ClipboardMessage::Error(error) => {
+                tracing::warn!("rdp: clipboard: {error}");
+                continue;
+            }
+        };
+        let outgoing = match outgoing {
+            Ok(outgoing) => outgoing,
+            Err(error) => {
+                tracing::warn!("rdp: clipboard: {error}");
+                continue;
+            }
+        };
+        let frame = stage
+            .process_svc_processor_messages(outgoing)
+            .map_err(|error| format!("{}: {error}", t("无法编码剪贴板消息", "cannot encode clipboard messages")))?;
+        framed.write_all(&frame).map_err(write_error)?;
+        meter.sent(frame.len());
+    }
+}
+
+/// Drive the channel's own timers (lock expiry, stale transfers).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn drive_clipboard_timeouts(
+    stage: &mut ActiveStage,
+    framed: &mut Upgraded,
+    meter: &Meter,
+) -> Result<(), String> {
+    let Some(cliprdr) = stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() else {
+        return Ok(());
+    };
+    let outgoing = match cliprdr.drive_timeouts() {
+        Ok(outgoing) => outgoing,
+        Err(error) => {
+            tracing::warn!("rdp: clipboard: {error}");
+            return Ok(());
+        }
+    };
+    let frame = stage
+        .process_svc_processor_messages(outgoing)
+        .map_err(|error| format!("{}: {error}", t("无法编码剪贴板消息", "cannot encode clipboard messages")))?;
+    if !frame.is_empty() {
+        framed.write_all(&frame).map_err(write_error)?;
+        meter.sent(frame.len());
+    }
+    Ok(())
 }
 
 fn upgrade_tls(
@@ -1305,6 +1763,39 @@ mod tests {
         );
     }
 
+    /// The graphics pipeline answers a resolution request by resetting itself,
+    /// which resizes the decoded image in place *and clears it* — there is no
+    /// Deactivate All to hang the switch on, and no picture in the new image
+    /// until the far side sends one. The shared frame has to follow the geometry
+    /// (otherwise every later update is refused as out of bounds and the
+    /// pointer aims at a desktop that is gone, #647), but it must not take the
+    /// cleared pixels with it: that is the black screen seen while dragging a
+    /// window edge.
+    #[test]
+    fn a_switched_graphics_pipeline_keeps_the_picture_instead_of_blacking_out() {
+        let frame = frame_of(4, 2, [0x1d, 0x3a, 0x6b, 0xff]);
+        // What `reset_preserving_pointer` leaves behind: the new size, no pixels.
+        let image = DecodedImage::new(
+            ironrdp_graphics::image_processing::PixelFormat::RgbA32,
+            3,
+            2,
+        );
+        let (width, height) = (image.width(), image.height());
+        stretch_image(&frame, width, height);
+
+        let frame = frame.lock().unwrap();
+        assert_eq!((frame.width, frame.height), (3, 2));
+        assert_eq!(frame.pixels.len(), 3 * 2 * 4);
+        assert_ne!(frame.seq, 1, "the switch left the picture unpublishable");
+        assert!(
+            frame
+                .pixels
+                .chunks_exact(4)
+                .all(|p| p == [0x1d, 0x3a, 0x6b, 0xff]),
+            "the desktop went black while the far side repainted it"
+        );
+    }
+
     /// Both directions, and a shrink as well as a grow: the tab stretches the
     /// frame to whatever the pane is, so any size the server reports has to be
     /// usable the moment it is announced.
@@ -1324,6 +1815,50 @@ mod tests {
             .pixels
             .chunks_exact(4)
             .all(|p| p == [0x2b, 0x8c, 0x3e, 0xff]));
+    }
+
+    /// The session widens the first update after a `ResetGraphics` to the whole
+    /// image, but only part of that image holds pixels: the rest is the clears
+    /// the reset left. Copying the region as a whole paints that nothing over
+    /// the stretched picture — the black desktop that stayed black, because a
+    /// server that then sends only what changed never covers the rest.
+    #[test]
+    fn a_repaint_covering_part_of_the_desktop_leaves_the_rest_alone() {
+        let frame = frame_of(4, 2, [0x1d, 0x3a, 0x6b, 0xff]);
+        // A cleared image — four zero bytes a pixel — whose top row, and one
+        // pixel of the second, the far side has painted.
+        let painted = [0xaa, 0xbb, 0xcc, 0xff];
+        let mut source = vec![0u8; 4 * 2 * 4];
+        for x in 0..4 {
+            source[x * 4..x * 4 + 4].copy_from_slice(&painted);
+        }
+        source[4 * 4..4 * 4 + 4].copy_from_slice(&painted);
+        let whole = InclusiveRectangle {
+            left: 0,
+            top: 0,
+            right: 3,
+            bottom: 1,
+        };
+
+        {
+            let mut frame = frame.lock().unwrap();
+            copy_painted(&source, 16, 4, &whole, &mut frame.pixels);
+        }
+
+        let frame = frame.lock().unwrap();
+        let mut rows = frame.pixels.chunks_exact(16);
+        let top = rows.next().expect("two rows");
+        assert!(
+            top.chunks_exact(4).all(|pixel| pixel == painted),
+            "the repainted row never reached the frame"
+        );
+        let bottom = rows.next().expect("two rows");
+        let mut bottom = bottom.chunks_exact(4);
+        assert_eq!(bottom.next(), Some(&painted[..]), "the painted pixel was dropped");
+        assert!(
+            bottom.all(|pixel| pixel == [0x1d, 0x3a, 0x6b, 0xff]),
+            "the cleared pixels blacked out the desktop the stretch had there"
+        );
     }
 
     /// Nothing on screen yet (a resize before the first paint): there is no
@@ -1462,6 +1997,9 @@ mod tests {
         Config {
             host: "10.0.0.2".to_owned(),
             port: 3389,
+            // No drive is announced in these tests: they never reach a server.
+            share: None,
+            clipboard: None,
             user: user.to_owned(),
             domain: String::new(),
             password: String::new(),

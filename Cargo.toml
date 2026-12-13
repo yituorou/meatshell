@@ -213,7 +213,28 @@ x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 # 0.13.x version already in the dependency tree via winit/x11rb).
 x11rb-protocol = "0.13"
 # Local hostname lookup when resolving Family::LOCAL entries in .Xauthority.
+# Also names this computer in the drive that RDPDR shares with the far side.
 hostname = "0.4.2"
+
+# Drive redirection (RDPDR, [MS-RDPEFS]): a folder of this machine shows up on
+# the remote desktop as a disk, so files move by being dragged inside the
+# remote Explorer — which is where the drag actually has to happen, since RDP
+# has no drag-and-drop channel of its own. `-native` is the file-system side of
+# the protocol: it serves the remote side's open/read/write/query against the
+# shared folder, one path component at a time, never following symbolic links.
+# The native backend is macOS/Linux only (see its README); on Windows the drive
+# needs a volume-root backend and the feature stays off for now.
+ironrdp-rdpdr = "0.9"
+# Patched copy (see vendor/RDPDR_PATCH.md): the unix backend only answered
+# `both` directory listings, so a drag-copy onto the shared drive was refused.
+ironrdp-rdpdr-native = { path = "vendor/ironrdp-rdpdr-native" }
+# The static-channel trait the RDPDR and rdpsnd processors are registered
+# through (`ClientConnector::with_static_channel`), and the `AsAny` bound that
+# trait carries.
+ironrdp-core = "0.3"
+ironrdp-svc = "0.10"
+ironrdp-cliprdr = "0.9.1"
+ironrdp-cliprdr-native = "0.9.1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # Keep SSH sessions alive after the main window is hidden in the system tray.

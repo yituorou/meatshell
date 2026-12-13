@@ -169,6 +169,7 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
     {
         let host = host.clone();
         let held = held.clone();
+        let weak = window.as_weak();
         window.on_rdp_pointer_pressed(move |tab_id: SharedString, x: i32, y: i32, buttons: i32| {
             let bits = u16::try_from(buttons).unwrap_or(0);
             let (x, y) = pointer_position(x, y);
@@ -178,7 +179,10 @@ pub(super) fn wire(window: &AppWindow, host: Arc<Mutex<RdpHost>>) {
                 pointer.x = x;
                 pointer.y = y;
             }
-            tracing::debug!("rdp: press ({x}, {y}) {bits:#06x}");
+            // What the click was mapped through, so a land-nowhere report can be
+            // read against the desktop the tab actually believed in.
+            let geometry = weak.upgrade().and_then(|win| geometry(&win, tab_id.as_str()));
+            tracing::debug!("rdp: press ({x}, {y}) {bits:#06x} {geometry:?}");
             send_input(
                 &host,
                 tab_id.as_str(),
@@ -592,13 +596,14 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             pointer_h: 0,
             pointer_hot_x: 0,
             pointer_hot_y: 0,
+            note: String::new().into(),
         },
     );
     // A session that cannot even be described is rejected here rather than one
     // turn later: the card is already on screen, and "connecting" would be a
     // lie about a session that was never going to start. Only the connect
     // itself waits — the desktop size comes from the tab's layout.
-    if let Err(message) = live_config(session, None) {
+    if let Err(message) = live_config(tab_id, session, None) {
         fail(win, tab_id, message);
         return;
     }
@@ -647,13 +652,19 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
     // size of its pane, so the desktop is right on the first frame instead of
     // being renegotiated a moment later.
     let pane = lock(host).panes.get(tab_id).copied();
-    let config = match live_config(&session, pane) {
+    let config = match live_config(tab_id, &session, pane) {
         Ok(config) => config,
         Err(message) => {
             fail(win, tab_id, message);
             return;
         }
     };
+    // Drops on this tab's picture are copied here, and the far side reads the
+    // same folder through RDPDR (`src/rdp_share.rs`).
+    match config.share.as_deref() {
+        Some(dir) => crate::rdp_share::register(tab_id, dir),
+        None => crate::rdp_share::unregister(tab_id),
+    }
 
     let generation = lock(host).next_generation();
     let frame = Arc::new(Mutex::new(Frame::default()));
@@ -785,6 +796,13 @@ fn stop(host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
     let mut host = lock(host);
     host.live.remove(tab_id);
     host.samples.remove(tab_id);
+    // The shared folder stays on disk (a file the far side left there is still
+    // wanted after a reconnect) but the tab no longer points at it, so a drop
+    // on a dead picture is refused instead of quietly filling the folder.
+    crate::rdp_share::unregister(tab_id);
+    // Dropping the clipboard bridge on the UI thread is what puts the pasteboard
+    // back and clears any remote-file placeholder this session published.
+    crate::rdp_clip::close(tab_id);
 }
 
 /// The counters at the previous tick, so a rate can be taken from the delta.
@@ -878,8 +896,28 @@ fn publish_frame(win: &AppWindow, tab_id: &str, frame: &Arc<Mutex<Frame>>) {
             u32::from(frame.height),
         )),
     };
+    let (frame_width, frame_height) = (frame.width, frame.height);
     drop(frame);
+    // The desktop's size is what this very frame holds — not what the far side
+    // announced. A resize the session sequence never acknowledged (a server that
+    // answered a display-control request by resizing quietly, or one whose own
+    // display changed) leaves the announced size behind the pixels, and the
+    // pointer is mapped through that size: every click after such a change
+    // landed where the picture was not (#647).
+    let (shown_width, shown_height) = match desktop {
+        Some((_, _, w, h)) => (w as i32, h as i32),
+        None => (i32::from(frame_width), i32::from(frame_height)),
+    };
     update_row(win, tab_id, |row| {
+        if row.remote_width != shown_width || row.remote_height != shown_height {
+            tracing::debug!(
+                "rdp: tab {tab_id} shows a {shown_width}x{shown_height} desktop \
+                 (frame {width}x{height}, free of padding: {})",
+                desktop.is_none()
+            );
+            row.remote_width = shown_width;
+            row.remote_height = shown_height;
+        }
         row.screen = image.clone();
         row.live = true;
         // Zero when the frame was already all desktop, in which case the slint
@@ -1166,7 +1204,11 @@ pub(super) fn end_row(row: &mut RdpTabState) -> bool {
 }
 
 /// The session settings the in-app client needs.
-fn live_config(session: &Session, pane: Option<(u16, u16)>) -> Result<rdp_live::Config, String> {
+fn live_config(
+    tab_id: &str,
+    session: &Session,
+    pane: Option<(u16, u16)>,
+) -> Result<rdp_live::Config, String> {
     let host = session.host.trim();
     if host.is_empty() {
         return Err(t("主机地址为空", "host is empty").to_string());
@@ -1177,13 +1219,23 @@ fn live_config(session: &Session, pane: Option<(u16, u16)>) -> Result<rdp_live::
     } else {
         session.rdp_domain.trim().to_string()
     };
+    let port = if session.port == 0 {
+        crate::rdp::RDP_DEFAULT_PORT
+    } else {
+        session.port
+    };
     Ok(rdp_live::Config {
         host: host.to_string(),
-        port: if session.port == 0 {
-            crate::rdp::RDP_DEFAULT_PORT
-        } else {
-            session.port
-        },
+        port,
+        // The folder the far side sees as a disk. One per host, so a session
+        // to another machine never shows the files of this one; `None` when it
+        // cannot be created, and the session then simply has no extra drive.
+        share: crate::rdp_share::dir_for(host, port),
+        // The clipboard channel. It is also the only way a file can leave the
+        // remote window: the remote's file drag publishes the list on the
+        // clipboard, and the platform backend turns it into local URLs whose
+        // bytes Finder pulls on demand (`src/rdp_clip.rs`).
+        clipboard: crate::rdp_clip::open(tab_id),
         user,
         domain,
         password: session.password.as_str().to_string(),
@@ -1233,6 +1285,50 @@ fn remote_size(win: &AppWindow, tab_id: &str) -> Option<(i32, i32)> {
         }
     }
     None
+}
+
+/// Everything the click mapping is built from, for the log: the size the tab
+/// believes the desktop has, and the part of the frame it was cut out of.
+fn geometry(win: &AppWindow, tab_id: &str) -> Option<(i32, i32, i32, i32, i32, i32)> {
+    let model = win.get_rdp_tabs();
+    let model = model.as_any().downcast_ref::<VecModel<RdpTabState>>()?;
+    for i in 0..model.row_count() {
+        let row = model.row_data(i)?;
+        if row.id.as_str() == tab_id {
+            return Some((
+                row.remote_width,
+                row.remote_height,
+                row.desk_x,
+                row.desk_y,
+                row.desk_width,
+                row.desk_height,
+            ));
+        }
+    }
+    None
+}
+
+/// Say one line over the desktop for a few seconds.
+///
+/// Used by the drop handler: a file dropped on the picture is copied into the
+/// shared folder, and the far side — not this window — is where it shows up,
+/// so without a line here the drop looks like it did nothing.
+pub(super) fn note_over_desktop(win: &AppWindow, tab_id: &str, message: String) {
+    update_row(win, tab_id, |row| row.note = message.as_str().into());
+    let weak = win.as_weak();
+    let tab = tab_id.to_owned();
+    slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+        let Some(win) = weak.upgrade() else {
+            return;
+        };
+        // Only clear the line this call put there: a later drop may have
+        // replaced it in the meantime, and that one has its own timer.
+        update_row(&win, &tab, |row| {
+            if row.note.as_str() == message {
+                row.note = String::new().into();
+            }
+        });
+    });
 }
 
 fn update_row(win: &AppWindow, tab_id: &str, mut mutate: impl FnMut(&mut RdpTabState)) {
