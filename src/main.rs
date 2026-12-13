@@ -26,6 +26,10 @@ mod rdp_h264;
 #[cfg(not(feature = "headless"))]
 mod rdp_live;
 #[cfg(not(feature = "headless"))]
+mod rdp_share;
+#[cfg(not(feature = "headless"))]
+mod rdp_clip;
+#[cfg(not(feature = "headless"))]
 mod resource;
 #[cfg(not(feature = "headless"))]
 mod session;
