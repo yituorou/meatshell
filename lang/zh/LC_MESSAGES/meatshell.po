@@ -681,6 +681,12 @@ msgstr "域名\\用户名 或 user@domain"
 msgid "Domain (optional)"
 msgstr "域（可选）"
 
+msgid "Use system RDP client (mstsc / FreeRDP)"
+msgstr "使用系统 RDP 客户端（mstsc / FreeRDP）"
+
+msgid "Open in Windows Remote Desktop (mstsc) on Windows or FreeRDP on Linux/macOS instead of the built-in tab."
+msgstr "在 Windows 上调用系统自带的远程桌面（mstsc），在 Linux/macOS 上调用 FreeRDP，而不使用内置标签页渲染。"
+
 
 
 

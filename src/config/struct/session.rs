@@ -291,6 +291,10 @@ pub struct Session {
     /// handed to the system RDP client.
     #[serde(default)]
     pub rdp_domain: String,
+    /// Open this RDP session in the system's native client (`mstsc` on Windows,
+    /// FreeRDP on Linux/macOS) instead of the built-in IronRDP tab.
+    #[serde(default)]
+    pub rdp_use_system_client: bool,
     /// Ask the system client to start the desktop full screen. It then uses the
     /// local monitor resolution, which keeps the image pixel-exact; the size
     /// below is only used when this is false.
@@ -589,6 +593,7 @@ impl Session {
             parity: default_parity(),
             flow_control: default_flow(),
             rdp_domain: String::new(),
+            rdp_use_system_client: false,
             rdp_fullscreen: false,
             rdp_width: default_rdp_width(),
             rdp_height: default_rdp_height(),

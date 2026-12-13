@@ -799,6 +799,7 @@ pub(super) fn session_from_draft(
         x11_display: draft.x11_display.to_string(),
         x11_xauthority: draft.x11_xauthority.to_string(),
         rdp_domain: draft.rdp_domain.to_string(),
+        rdp_use_system_client: draft.rdp_use_system_client,
         rdp_fullscreen,
         rdp_width,
         rdp_height,

@@ -236,6 +236,7 @@ pub(super) fn wire_session_callbacks(
             w.set_dialog_parity("none".into());
             w.set_dialog_flow("none".into());
             w.set_dialog_rdp_domain("".into());
+            w.set_dialog_rdp_use_system_client(false);
             w.set_dialog_rdp_resolution(RDP_RESOLUTION_DEFAULT.into());
             w.set_dialog_rdp_width("1280".into());
             w.set_dialog_rdp_height("720".into());
@@ -520,6 +521,7 @@ pub(super) fn wire_session_callbacks(
                 w.set_dialog_parity(session.parity.clone().into());
                 w.set_dialog_flow(session.flow_control.clone().into());
                 w.set_dialog_rdp_domain(session.rdp_domain.clone().into());
+                w.set_dialog_rdp_use_system_client(session.rdp_use_system_client);
                 w.set_dialog_rdp_resolution(
                     rdp_resolution_choice(
                         session.rdp_fullscreen,
@@ -1401,6 +1403,32 @@ pub(super) fn wire_session_callbacks(
             // it can be switched to, shows its state, and closing the tab hangs
             // the client up instead of leaving an orphan window behind.
             if session.kind == SessionKind::Rdp {
+                if session.rdp_use_system_client {
+                    let message = match crate::rdp::spawn(&session) {
+                        Ok(client) => {
+                            tracing::info!(
+                                client = client.client,
+                                target = %client.target,
+                                pid = client.child.id(),
+                                "opened RDP session in system client"
+                            );
+                            format!(
+                                "{} {} ({})",
+                                t(
+                                    "已用系统远程桌面打开",
+                                    "Opened with the system remote desktop client"
+                                ),
+                                client.client,
+                                client.target
+                            )
+                        }
+                        Err(err) => format!("{}: {err}", t("RDP 启动失败", "Failed to start RDP")),
+                    };
+                    if let Some(w) = weak.upgrade() {
+                        w.set_ssh_import_hint(message.into());
+                    }
+                    return;
+                }
                 let tab_id = format!("rdp-{}", uuid::Uuid::new_v4());
                 let tab_title = session.name.clone();
                 let conn_label = format!("rdp {}:{}", session.host, session.port);

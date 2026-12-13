@@ -56,6 +56,7 @@ export struct SessionDraft {
     flow-control: string,  // "none" | "hardware" | "software"
     // RDP-only (ignored unless kind == "rdp")
     rdp-domain: string,      // Windows logon domain ("" = none)
+    rdp-use-system-client: bool,
     rdp-resolution: string,  // "fullscreen" | "custom" | "WxH"
     rdp-width: int,          // desktop size used by the "custom" choice
     rdp-height: int,
@@ -750,6 +751,7 @@ export component SessionDialog inherits ModalLayer {
     in-out property <string> draft-parity: "none";
     in-out property <string> draft-flow: "none";
     in-out property <string> draft-rdp-domain;
+    in-out property <bool> draft-rdp-use-system-client: false;
     // "fullscreen" | "custom" | "<width>x<height>" (a preset from the dropdown).
     in-out property <string> draft-rdp-resolution: "1280x720";
     in-out property <string> draft-rdp-width: "1280";
@@ -853,6 +855,7 @@ export component SessionDialog inherits ModalLayer {
             parity: root.draft-parity,
             flow-control: root.draft-flow,
             rdp-domain: root.draft-rdp-domain,
+            rdp-use-system-client: root.draft-rdp-use-system-client,
             rdp-resolution: root.draft-rdp-resolution,
             rdp-width: root.draft-rdp-width.to-float(),
             rdp-height: root.draft-rdp-height.to-float(),
@@ -1435,6 +1438,20 @@ export component SessionDialog inherits ModalLayer {
                 label: @tr("Domain (optional)");
                 placeholder: "CONTOSO";
                 value <=> root.draft-rdp-domain;
+            }
+
+            if root.draft-kind == "rdp" : VerticalLayout {
+                spacing: 4px;
+                CheckBox {
+                    text: @tr("Use system RDP client (mstsc / FreeRDP)");
+                    checked <=> root.draft-rdp-use-system-client;
+                }
+                Text {
+                    text: @tr("Open in Windows Remote Desktop (mstsc) on Windows or FreeRDP on Linux/macOS instead of the built-in tab.");
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-xs;
+                    wrap: word-wrap;
+                }
             }
 
             // Resolution: full screen, a common desktop size, or a custom one.

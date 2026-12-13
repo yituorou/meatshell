@@ -1358,6 +1358,7 @@ export component AppWindow inherits Window {
     in-out property <string> dialog-flow: "none";
     // Windows logon domain for an RDP session ("" = none).
     in-out property <string> dialog-rdp-domain;
+    in-out property <bool> dialog-rdp-use-system-client: false;
     // "fullscreen" | "custom" | "<width>x<height>" plus the custom size.
     in-out property <string> dialog-rdp-resolution: "1280x720";
     in-out property <string> dialog-rdp-width: "1280";
@@ -5444,6 +5445,7 @@ export component AppWindow inherits Window {
         draft-parity <=> root.dialog-parity;
         draft-flow <=> root.dialog-flow;
         draft-rdp-domain <=> root.dialog-rdp-domain;
+        draft-rdp-use-system-client <=> root.dialog-rdp-use-system-client;
         draft-rdp-resolution <=> root.dialog-rdp-resolution;
         draft-rdp-width <=> root.dialog-rdp-width;
         draft-rdp-height <=> root.dialog-rdp-height;
