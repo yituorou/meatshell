@@ -32,6 +32,7 @@ pub enum SftpCommand {
         remote: String,
         local_dir: String,
         conflict: DownloadConflict,
+        resume: bool,
     },
     /// Download entries straight into one local directory (the dual-pane view):
     /// files are written one after another under their own names — no remote
@@ -40,6 +41,7 @@ pub enum SftpCommand {
         remotes: Vec<String>,
         local_dir: String,
         conflict: DownloadConflict,
+        resume: bool,
     },
     /// Multi-select download (#100): tar the named entries under `remote_dir`
     /// into one archive on the remote, download it, then delete the temp.

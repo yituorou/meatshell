@@ -304,7 +304,7 @@ fn download_into_local_pane(
     };
     if let Ok(handles) = sftp_handles.lock() {
         if let Some(handle) = handles.get(tab_id) {
-            handle.download_into(remotes, local_dir, conflict);
+            handle.download_into(remotes, local_dir, conflict, window.get_download_resume());
             window.set_download_open(true);
         }
     }
@@ -758,12 +758,13 @@ pub(super) fn wire_sftp_callbacks(
                 .map(|w| DialogOwner::of(w.window()))
                 .unwrap_or_default();
             // "Always ask" (#87) forces the folder picker, ignoring the preset.
-            let (preset, always_ask) = weak
+            let (preset, always_ask, resume) = weak
                 .upgrade()
                 .map(|w| {
                     (
                         w.get_download_dir().to_string(),
                         w.get_download_always_ask(),
+                        w.get_download_resume(),
                     )
                 })
                 .unwrap_or_default();
@@ -775,7 +776,7 @@ pub(super) fn wire_sftp_callbacks(
                         } else if let Some(conflict) =
                             choose_download_conflict(owner, &remote_path, &preset)
                         {
-                            h.download(remote_path, preset, conflict);
+                            h.download(remote_path, preset, conflict, resume);
                         }
                         // Pop the transfers panel so progress is visible (user
                         // request: any download opens the download popup).
@@ -798,7 +799,7 @@ pub(super) fn wire_sftp_callbacks(
                             } else if let Some(conflict) =
                                 choose_download_conflict(owner, &remote_path, &local_dir)
                             {
-                                h.download(remote_path, local_dir, conflict);
+                                h.download(remote_path, local_dir, conflict, resume);
                             }
                         }
                     }
@@ -1217,6 +1218,7 @@ pub(super) fn wire_sftp_callbacks(
             let owner = DialogOwner::of(w.window());
             let preset = w.get_download_dir().to_string();
             let always_ask = w.get_download_always_ask();
+            let resume = w.get_download_resume();
             if !always_ask && !preset.is_empty() {
                 if let Ok(handles) = sftp_handles.lock() {
                     if let Some(h) = handles.get(tab_id.as_str()) {
@@ -1224,7 +1226,7 @@ pub(super) fn wire_sftp_callbacks(
                             if let Some(conflict) =
                                 choose_download_conflict(owner, &paths[0], &preset)
                             {
-                                h.download(paths[0].clone(), preset.clone(), conflict);
+                                h.download(paths[0].clone(), preset.clone(), conflict, resume);
                             }
                         } else {
                             h.download_archive(remote_dir.clone(), names.clone(), preset.clone());
@@ -1245,7 +1247,7 @@ pub(super) fn wire_sftp_callbacks(
                                     if let Some(conflict) =
                                         choose_download_conflict(owner, &paths[0], &dir)
                                     {
-                                        h.download(paths[0].clone(), dir.clone(), conflict);
+                                        h.download(paths[0].clone(), dir.clone(), conflict, resume);
                                     }
                                 } else {
                                     h.download_archive(

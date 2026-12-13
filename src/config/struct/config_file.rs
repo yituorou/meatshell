@@ -213,6 +213,9 @@ pub struct ConfigFile {
     /// preset download dir. Defaults to false (#87).
     #[serde(default)]
     pub download_always_ask: bool,
+    /// Retain interrupted SFTP downloads for a later retry.
+    #[serde(default)]
+    pub download_resume: bool,
     /// Hide the quick-command bar under the terminal. Defaults to false.
     #[serde(default)]
     pub hide_cmd_bar: bool,
