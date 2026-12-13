@@ -146,6 +146,7 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         pointer_h: 0,
         pointer_hot_x: 0,
         pointer_hot_y: 0,
+        note: SharedString::default(),
     }
 }
 
@@ -400,6 +401,36 @@ fn a_desktop_cut_out_of_a_padded_frame_fills_the_pane() {
     assert!(
         (ui.get_last_x() - 500).abs() <= 2 && (ui.get_last_y() - 350).abs() <= 2,
         "centre mapped to ({}, {}) instead of the desktop centre (500, 350)",
+        ui.get_last_x(),
+        ui.get_last_y()
+    );
+}
+
+/// The pointer is mapped through the picture, not through the size the tab was
+/// last *told* the desktop has. A desktop whose resolution changed behind the
+/// tab's back (a display switched on the remote machine, a resize the server
+/// applied without restarting the sequence) leaves an announcement that no
+/// longer describes the pixels — mapping through it aimed every click at a
+/// desktop that was not there, which reads as "the mouse stopped clicking".
+#[test]
+fn a_click_is_mapped_through_the_picture_not_the_announced_size() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    // 800x560 of picture, still announced as 1000x700: the announcement is the
+    // stale one, so the centre of the pane has to be the centre of the picture.
+    info.screen = fake_desktop(800, 560);
+    info.live = true;
+    info.remote_width = 1000;
+    info.remote_height = 700;
+    ui.set_info(info);
+    render(&window);
+
+    window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(W as f32 / 2.0, H as f32 / 2.0),
+    });
+    assert!(
+        (ui.get_last_x() - 400).abs() <= 2 && (ui.get_last_y() - 280).abs() <= 2,
+        "centre mapped to ({}, {}) instead of the picture centre (400, 280)",
         ui.get_last_x(),
         ui.get_last_y()
     );

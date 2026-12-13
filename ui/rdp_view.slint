@@ -38,6 +38,10 @@ export struct RdpTabState {
     // Where the arrow's tip sits inside that bitmap, in remote pixels.
     pointer-hot-x: int,
     pointer-hot-y: int,
+    // A line shown over the desktop for a few seconds: what a drop on the
+    // picture did with the files, since the far side is where they land and
+    // nothing local changes on screen. Empty when there is nothing to say.
+    note: string,
 }
 
 export component RdpView inherits Rectangle {
@@ -81,10 +85,18 @@ export component RdpView inherits Rectangle {
 
     background: Theme.term-bg;
 
-    // The desktop's size in remote pixels: the frame itself unless the server
-    // padded it, in which case it is the part that was cut out.
-    property <int> desk-w: info.desk-width > 0 ? info.desk-width : info.remote-width;
-    property <int> desk-h: info.desk-height > 0 ? info.desk-height : info.remote-height;
+    // The desktop's size in remote pixels. The picture itself is the authority:
+    // it is the pixels the click is aimed at, and its size cannot disagree with
+    // what is on screen. The announced size is only a fallback for the moment
+    // before the first frame — a tab that maps through a stale announcement puts
+    // every click where the picture is not, which is what a desktop whose
+    // resolution changed behind the tab's back used to feel like (#647).
+    property <int> frame-w: info.screen.width > 0 ? info.screen.width : info.remote-width;
+    property <int> frame-h: info.screen.height > 0 ? info.screen.height : info.remote-height;
+    // Padding the server drew around the desktop was cut away before the frame
+    // reached the tab, so the cut-out part is the desktop and the frame is not.
+    property <int> desk-w: info.desk-width > 0 ? info.desk-width : root.frame-w;
+    property <int> desk-h: info.desk-height > 0 ? info.desk-height : root.frame-h;
 
     // Pane pixels per remote pixel, one scale per axis. In steady state the
     // server has resized the desktop to the pane, so both are 1 and equal.
@@ -260,6 +272,34 @@ export component RdpView inherits Rectangle {
                     root.pinch-to(pinch.center.x / 1px, pinch.center.y / 1px,
                                   pinch.scale);
                 }
+            }
+        }
+
+        // What the last drop on this picture did, for the few seconds it is
+        // worth saying: the files land in the folder the far side reads as a
+        // disk, so nothing local moves and the desktop itself shows no sign of
+        // it. Drawn last so it sits over the desktop, and with no touch area of
+        // its own so it never takes a click from the session.
+        if info.note != "" : Rectangle {
+            width: min(parent.width - 32px, note-text.preferred-width + 32px);
+            height: 32px;
+            x: (parent.width - self.width) / 2;
+            y: max(16px, parent.height - self.height - 24px);
+            border-radius: Theme.radius-md;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            note-text := Text {
+                text: info.note;
+                x: 16px;
+                width: parent.width - 32px;
+                height: parent.height;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+                color: Theme.text-primary;
+                font-size: Theme.fs-sm;
             }
         }
     }

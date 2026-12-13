@@ -97,6 +97,64 @@ fn drop_point(_win: &AppWindow, hovered_pos: Option<(f32, f32)>) -> Option<(f32,
     hovered_pos
 }
 
+/// Whether the active tab is a remote desktop (`rdp-<uuid>`, see
+/// `session_callbacks`).
+fn is_rdp_tab(tab_id: &str) -> bool {
+    tab_id.starts_with("rdp-")
+}
+
+/// Copy a drop on the remote desktop picture into the folder that session
+/// shares with the far side.
+///
+/// Nothing is uploaded: the far side reads that folder as a disk over RDPDR
+/// (`src/rdp_share.rs`), so the copy is the whole transfer and the file is
+/// there the moment Explorer is refreshed. Reported over the picture because
+/// the window itself does not change.
+fn stage_rdp_drop(win: &AppWindow, tab_id: &str, paths: &[std::path::PathBuf]) {
+    let Some(dir) = crate::rdp_share::dir_of(tab_id) else {
+        return; // no share for this tab: nothing to do with the drop
+    };
+    match crate::rdp_share::stage(paths, &dir) {
+        Ok(landed) => {
+            let name = dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            tracing::info!(
+                "rdp: {} item(s) dropped into {}",
+                landed.len(),
+                dir.display()
+            );
+            let message = if landed.len() == 1 {
+                format!(
+                    "{} → {}",
+                    landed[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    t("已放入共享盘", "copied to the shared drive")
+                )
+            } else {
+                format!(
+                    "{} {} → {}",
+                    landed.len(),
+                    t("项", "items"),
+                    t("已放入共享盘", "copied to the shared drive")
+                )
+            };
+            rdp_tabs::note_over_desktop(win, tab_id, format!("{message} ({name})"));
+        }
+        Err(error) => {
+            tracing::warn!("rdp: drop into {} failed: {error}", dir.display());
+            rdp_tabs::note_over_desktop(
+                win,
+                tab_id,
+                format!("{} {error}", t("无法放入共享盘:", "cannot copy to the shared drive:")),
+            );
+        }
+    }
+}
+
 /// Shared drop-position → upload logic for one drop of any number of items.
 pub(super) fn handle_file_drop_at(
     win: &AppWindow,
@@ -110,6 +168,14 @@ pub(super) fn handle_file_drop_at(
     }
     let active = win.get_active_tab_id().to_string();
     if active == "welcome" {
+        return;
+    }
+    // A drop on a remote desktop picture has nowhere to "go" in the protocol —
+    // RDP has no drag-and-drop channel — so it stands in for the drag the far
+    // side cannot receive: the files are copied into the folder that session
+    // shares, where the far side reads them as a disk (`src/rdp_share.rs`).
+    if is_rdp_tab(&active) {
+        stage_rdp_drop(win, &active, &paths);
         return;
     }
     // Accept drops anywhere over the whole terminal panel ("shell page"), so
