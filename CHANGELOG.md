@@ -6,6 +6,8 @@ All notable changes are documented here. 本文件记录所有重要变更。
 ## [Unreleased]
 
 
+## [0.8.8] - 2026-12-14
+
 - **智能体可以在指定目录里启动了（#629）。** Claude Code、Codex 这类智能体以前总是在用户主目录打开（Windows 上是 `C:\Users\<用户名>`），想让它对着某个仓库工作，每次都得先 `cd` 过去。设置 → AI 智能体 新增"所有智能体的启动目录"：选好一个文件夹后，从标签栏的启动菜单或快速连接里打开的智能体都直接在该目录里跑；留空仍是用户主目录，行为与之前一致。自定义智能体自己填了启动目录时用它自己的，没填才跟随这个默认值。
 - **Agents start in a folder you choose (#629).** Claude Code, Codex and the rest always opened in the user's home folder (on Windows, `C:\Users\<name>`), so pointing one at a repository meant a `cd` in every new tab. Settings → AI agents has a "Start folder for every agent" row: pick a folder once and every agent launched from the tab bar's menu or Quick connect starts there. Left empty it stays the home folder, exactly as before. A custom agent with its own start folder keeps it; only a blank one follows the default.
 
