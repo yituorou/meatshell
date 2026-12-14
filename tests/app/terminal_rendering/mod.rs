@@ -713,6 +713,53 @@ fn alt_screen_erases_do_not_wipe_normal_scrollback() {
 }
 
 #[test]
+fn vim_exit_clearing_alt_screen_before_leaving_keeps_normal_scrollback() {
+    // Vim commonly sends `CSI 2J` (clearing its own alt screen) followed by
+    // `CSI ?1049l` (returning to the normal screen) in the same read.
+    // Neither entering nor exiting may drop the normal screen's scrollback or
+    // its resize-reflow replay bytes.
+    let mut buf = make_buf(4, 30, &["old 1", "old 2"], &["live"], 0);
+    let _ = buf.ingest(b"\r\nprime\r\n");
+    let hist_len = buf.history.len();
+
+    let _ = buf.ingest(b"\x1b[?1049h\x1b[H\x1b[2Jvim content");
+    assert!(buf.parser.screen().alternate_screen());
+    assert_eq!(buf.history.len(), hist_len);
+    let raw_after_enter: String =
+        String::from_utf8_lossy(&buf.raw.iter().copied().collect::<Vec<_>>()).into();
+    assert!(
+        raw_after_enter.contains("prime"),
+        "entering alt screen with CSI 2J must not drain normal-screen replay bytes"
+    );
+
+    let _ = buf.ingest(b"\x1b[H\x1b[2J\x1b[?1049l$ ");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert_eq!(
+        buf.history.len(),
+        hist_len,
+        "leaving alt screen after an alt-screen CSI 2J must keep pre-vim scrollback"
+    );
+    let raw_after_exit: String =
+        String::from_utf8_lossy(&buf.raw.iter().copied().collect::<Vec<_>>()).into();
+    assert!(
+        raw_after_exit.contains("prime"),
+        "leaving alt screen must keep normal-screen replay bytes for resize reflow"
+    );
+
+    // Entering, clearing, and leaving all in a single chunk must also preserve
+    // normal-screen scrollback.
+    let _ = buf.ingest(b"\x1b[?1049h\x1b[2Jquick view\x1b[?1049l");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert_eq!(buf.history.len(), hist_len);
+
+    // A genuine normal-screen clear after leaving alt screen still clears it.
+    let _ = buf.ingest(b"\x1b[?1049hvim again");
+    let _ = buf.ingest(b"\x1b[?1049l\x1b[H\x1b[2Jfresh");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(buf.history.is_empty());
+}
+
+#[test]
 fn osc52_copy_reaches_the_clipboard_slot_without_touching_the_screen() {
     // #605: tmux copy-mode / Claude Code / Codex copy over SSH with OSC 52,
     // often split across reads.

@@ -790,44 +790,38 @@ impl TermBuffer {
         // a raw replay stream for resize reflow. Drop both sides of that history,
         // including when the CSI sequence was split across SSH reads (#319).
         //
-        // Only the new bytes (plus the last 3 retained ones, for a split
-        // sequence) can contain a new erase sequence. Scanning the whole retained
-        // stream instead cost a 2 MiB memmove + scan per chunk, which
-        // dominated ingest during log floods.
-        let carry = self.raw.len().min(3);
+        // Only the new bytes (plus a short tail from `self.raw`, for a sequence
+        // split across SSH reads) can contain a new erase or alt-screen toggle.
+        // Scanning the whole retained stream instead cost a 2 MiB memmove + scan
+        // per chunk, which dominated ingest during log floods.
+        let carry = self.raw.len().min(15);
         let window_start = self.raw.len() - carry;
+        let start_alt = self.parser.screen().alternate_screen();
         let erase_saved_through = {
             let mut probe = Vec::with_capacity(carry + bytes.len());
             probe.extend(self.raw.range(window_start..).copied());
             probe.extend_from_slice(bytes);
-            probe
-                .windows(4)
-                .rposition(|window| window == b"\x1b[3J" || window == b"\x1b[2J")
-                .map(|position| window_start + position + 4)
+            last_normal_screen_erase(&probe, carry, start_alt).map(|end| window_start + end)
         };
         // Retain the (post-rewrite) stream, capped, so a resize can replay it at
         // the new width and reflow already-printed output (#169).
         self.raw.extend(bytes.iter().copied());
-        // The replay stream follows the same alternate-screen rule as the wipe
-        // below: frames an alt-screen program repaints with `CSI 2J` must not
-        // trim the replay bytes of the normal screen, or a resize after leaving
-        // tmux/vim could not rebuild the pre-tmux output that `history` still
-        // holds.
-        if !self.parser.screen().alternate_screen() {
-            if let Some(end) = erase_saved_through {
-                self.raw.drain(..end);
-            }
+        // Only erases that occurred on the normal screen trim the replay stream:
+        // entering (`?1049h ... CSI 2J`), repainting, or leaving (`CSI 2J ... ?1049l`)
+        // an alt-screen program like Vim/tmux must preserve both `raw` and `history`.
+        if let Some(end) = erase_saved_through {
+            self.raw.drain(..end);
         }
         self.cap_raw();
         self.feed_batched(bytes);
-        // The wipe runs after feeding: an alt-screen switch (`?1049h`) precedes
-        // the erase inside the same chunk, and tmux/vim keep repainting their alt
-        // screen with `CSI 2J` every frame — those frames must not drop the
-        // normal screen's scrollback. Landing on the normal screen after the
-        // feed is exactly the `clear` / Ctrl+L case, where wheeling up used to
-        // show the pre-clear output again. (A plain disconnect has no erase and
-        // keeps its history — see `release_history_keep_screen`, #451.)
-        if erase_saved_through.is_some() && !self.parser.screen().alternate_screen() {
+        // Only clear MeatShell's scrollback history when an erase actually ran
+        // on the normal screen (`clear` / Ctrl+L). When Vim exits it often emits
+        // `CSI 2J` (clearing its own alt screen) followed by `CSI ?1049l` in the
+        // same read; checking only the post-feed `alternate_screen()` state used
+        // to misclassify that teardown as a normal-screen clear and wipe the
+        // pre-Vim scrollback. (A plain disconnect has no erase and keeps its
+        // history — see `release_history_keep_screen`, #451.)
+        if erase_saved_through.is_some() {
             // Erasing the scrollback is evicting every history row at once:
             // move the selection with the live screen instead of dropping it.
             // Ink-based CLIs (Grok CLI, Gemini CLI…) send `CSI 2J CSI 3J CSI H`
@@ -1116,6 +1110,67 @@ impl TermBuffer {
             scroll_offset: self.view_offset as i32,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Normal-screen erase detection (alt-screen aware)
+// ---------------------------------------------------------------------------
+
+/// Find the end offset (within `probe`) of the last `CSI 2J` or `CSI 3J`
+/// sequence that executed on the normal screen.
+///
+/// Tracks DEC private alt-screen toggles (`?47`, `?1047`, `?1049`, including
+/// combined parameter lists like `?1049;2004l`) so erases sent while entering,
+/// repainting, or exiting an alt-screen program (e.g. Vim sending `CSI 2J`
+/// followed by `CSI ?1049l` in the same chunk) never wipe normal-screen
+/// scrollback or its resize-reflow replay stream.
+///
+/// `carry` is the prefix length copied from `self.raw` to catch sequences split
+/// across reads; `start_alt` is the parser's alt-screen state immediately after
+/// `probe[..carry]`, so only sequences completing past `carry` are evaluated.
+fn last_normal_screen_erase(probe: &[u8], carry: usize, start_alt: bool) -> Option<usize> {
+    let mut in_alt = start_alt;
+    let mut last_erase = None;
+    let mut i = 0;
+    while i < probe.len() {
+        if probe[i] != 0x1b || i + 1 >= probe.len() || probe[i + 1] != b'[' {
+            i += 1;
+            continue;
+        }
+        if i + 4 <= probe.len()
+            && (probe[i + 2] == b'2' || probe[i + 2] == b'3')
+            && probe[i + 3] == b'J'
+        {
+            let end = i + 4;
+            if end > carry && !in_alt {
+                last_erase = Some(end);
+            }
+            i = end;
+            continue;
+        }
+        if i + 2 < probe.len() && probe[i + 2] == b'?' {
+            let mut j = i + 3;
+            while j < probe.len() && (probe[j].is_ascii_digit() || probe[j] == b';') {
+                j += 1;
+            }
+            if j < probe.len() && (probe[j] == b'h' || probe[j] == b'l') {
+                let end = j + 1;
+                if end > carry {
+                    let params = &probe[i + 3..j];
+                    let toggles_alt = params
+                        .split(|&b| b == b';')
+                        .any(|p| p == b"47" || p == b"1047" || p == b"1049");
+                    if toggles_alt {
+                        in_alt = probe[j] == b'h';
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    last_erase
 }
 
 // ---------------------------------------------------------------------------
