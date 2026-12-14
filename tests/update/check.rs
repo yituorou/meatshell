@@ -25,10 +25,19 @@ fn server(responses: Vec<String>) -> (String, thread::JoinHandle<()>) {
                 .unwrap();
             let mut request = Vec::new();
             let mut buffer = [0; 1024];
+            // A read timeout is not a failure: it means the client has not sent
+            // the whole request yet, and on a machine running the rest of the
+            // suite at the same time that is expected rather than exceptional.
+            let deadline = Instant::now() + Duration::from_secs(30);
             while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                let count = stream.read(&mut buffer).unwrap();
-                assert!(count > 0);
-                request.extend_from_slice(&buffer[..count]);
+                match stream.read(&mut buffer) {
+                    Ok(0) => panic!("the update request ended before its headers did"),
+                    Ok(count) => request.extend_from_slice(&buffer[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "incomplete update request");
+                    }
+                    Err(error) => panic!("{error}"),
+                }
             }
             assert!(String::from_utf8(request)
                 .unwrap()
