@@ -219,6 +219,22 @@ jobs:
           test -f "$DEB"
           echo "DEB=$DEB" >> "$GITHUB_ENV"
 
+      - name: Install cargo-generate-rpm
+        if: runner.os == 'Linux'
+        run: cargo install cargo-generate-rpm --locked
+
+      - name: Build RPM package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p target/release
+          cp target/${{ matrix.target }}/release/meatshell target/release/meatshell
+          # Name it like the other release files: meatshell-v0.8.8-linux-x86_64.rpm
+          RPM="target/generate-rpm/meatshell-${GITHUB_REF_NAME:-dev}-${{ matrix.name }}.rpm"
+          cargo generate-rpm --output "$RPM"
+          test -f "$RPM"
+          echo "RPM=$RPM" >> "$GITHUB_ENV"
+
       - name: Package
         shell: bash
         run: |
@@ -381,6 +397,13 @@ jobs:
           name: ${{ matrix.name }}-deb
           path: ${{ env.DEB }}
 
+      - name: Upload RPM package artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-rpm
+          path: ${{ env.RPM }}
+
       - name: Upload MSI artifact
         if: matrix.name == 'windows-x86_64' && env.MSI != ''
         uses: actions/upload-artifact@v4
@@ -410,6 +433,14 @@ jobs:
         with:
           prerelease: ${{ contains(github.ref_name, '-remote.') }}
           files: ${{ env.DEB }}
+          fail_on_unmatched_files: true
+
+      - name: Attach RPM package to GitHub Release
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-remote.') }}
+          files: ${{ env.RPM }}
           fail_on_unmatched_files: true
 
       - name: Attach MSI to GitHub Release

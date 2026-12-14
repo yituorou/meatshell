@@ -11,6 +11,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 - **老配置文件不会再因为缺少认证方式字段而加载失败。** `auth` 字段是后来才加的，却一直是必填项：写在这个字段出现之前的配置文件一读就整条丢掉，会话列表里凭空少了几个主机。现在缺这个字段时按密码登录读入，也就是那些配置当年的实际含义。
 - **Config files written before the authentication field existed load again.** `auth` is required and always has been since it was introduced, so a config from before that point failed to deserialize and its sessions silently vanished from the list. A missing field now reads as a password logon, which is what those sessions meant.
 
+- **发布流程补齐了 RPM 打包。** 0.8.8 的更新日志里提到了 `.rpm` 安装包，应用内更新也会去找它，但发版流程里那一节从来没进主干：生成、上传产物、附到 GitHub Release 三步都缺，所以发布页上根本没有这个文件。现在三步都在，Linux 构建会顺带产出 `meatshell-<版本>-linux-<架构>.rpm`。
+- **The release workflow builds the RPM again.** The 0.8.8 notes announced `.rpm` packages and the in-app updater looks for them, but the workflow steps that generate, upload and attach the file never reached the main branch, so no release ever carried one. All three are back: a Linux build now also produces `meatshell-<version>-linux-<arch>.rpm`.
+
 ## [0.8.8] - 2026-12-14
 
 - **智能体可以在指定目录里启动了（#629）。** Claude Code、Codex 这类智能体以前总是在用户主目录打开（Windows 上是 `C:\Users\<用户名>`），想让它对着某个仓库工作，每次都得先 `cd` 过去。设置 → AI 智能体 新增"所有智能体的启动目录"：选好一个文件夹后，从标签栏的启动菜单或快速连接里打开的智能体都直接在该目录里跑；留空仍是用户主目录，行为与之前一致。自定义智能体自己填了启动目录时用它自己的，没填才跟随这个默认值。
