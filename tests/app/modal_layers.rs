@@ -190,11 +190,10 @@ fn every_app_modal_cancels_after_keyboard_navigation() {
             for _ in 0..32 {
                 key(&window, Key::Backtab);
             }
-            let command = if cfg!(target_os = "macos") {
-                Key::Meta
-            } else {
-                Key::Control
-            };
+            // The modal tests `event.modifiers.control`: slint's macOS backend
+            // reports Command as the control modifier, and a synthetic event
+            // can only set it by pressing Control itself.
+            let command = Key::Control;
             window.dispatch_event(WindowEvent::KeyPressed {
                 text: command.into(),
             });
