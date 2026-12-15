@@ -779,6 +779,12 @@ impl TermBuffer {
         replies
     }
 
+    /// Process locally generated terminal state without logging it as remote output
+    /// or running remote stream preprocessing (`csi_state`, charset, JSON formatting).
+    pub(crate) fn ingest_local(&mut self, input: &[u8]) {
+        self.ingest_display_bytes(input);
+    }
+
     fn ingest_display_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
