@@ -6,10 +6,11 @@
 
 use super::*;
 
-/// Print a one-line `[session log]` notice into the tab's terminal.
-fn notice(buffer: &mut TermBuffer, colour: &str, text: &str) {
+/// Print a one-line `[session log]` notice into the tab's terminal without
+/// recording it into the session log itself.
+pub(super) fn notice(buffer: &mut TermBuffer, colour: &str, text: &str) {
     let line = format!("\r\n\x1b[{colour}m{text}\x1b[0m\r\n");
-    let _ = buffer.ingest(line.as_bytes());
+    buffer.ingest_local(line.as_bytes());
 }
 
 pub(super) fn wire(window: &AppWindow, store: Rc<RefCell<ConfigStore>>, bufs: TermBuffers) {

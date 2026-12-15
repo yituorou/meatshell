@@ -173,6 +173,12 @@ pub(super) fn ingest_terminal_output(bufs: &TermBuffers, tab_id: &str, chunk: &[
     replies
 }
 
+/// Feed locally generated UI notices (disconnect hint, editor/log errors)
+/// into a tab's terminal without logging them as remote output.
+pub(super) fn ingest_local_terminal_output(bufs: &TermBuffers, tab_id: &str, chunk: &[u8]) {
+    with_term_buf(bufs, tab_id, |buf| buf.ingest_local(chunk));
+}
+
 /// Header details and override for a tab's session log (#265); `None` for
 /// session kinds without a terminal.
 pub(super) fn session_log_spec(session: &Session) -> Option<crate::terminal::SessionLogSpec> {
@@ -229,7 +235,7 @@ pub(super) fn apply_session_log_to_buffer(
             ),
             dir.display()
         );
-        let _ = buffer.ingest(notice.as_bytes());
+        buffer.ingest_local(notice.as_bytes());
     }
 }
 
