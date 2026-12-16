@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **所有外观皮肤都能换背景了。** 之前 signal / aurora / chrome 三套皮肤会用不透明底色盖住壁纸，只有经典皮肤能看到自定义背景。现在选了壁纸时三套皮肤都让出底色、保留各自的装饰（信号条、极光光斑、液态 chrome 高光），壁纸在全部皮肤下都可见；不选壁纸时皮肤外观与原来一致。
+- **Every appearance skin supports a wallpaper.** signal, aurora and chrome used to paint an opaque base over the wallpaper, so only the classic skin showed a chosen background. With a wallpaper active the three skins now drop their base fill and keep their decoration (signal strip, aurora blobs, liquid-chrome sheen), so the wallpaper shows in all of them; without one the skins look exactly as before.
+
 
 ## [0.8.8] - 2026-12-14
 

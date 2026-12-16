@@ -1734,13 +1734,16 @@ export component AppWindow inherits Window {
         height: parent.height;
         // .sig { background:#0a0c0f } — one flat ink, no haze. The skin's
         // character comes from the strip and the accent, not from a glow.
-        background: Theme.dark ? #0a0c0f : #efe9dd;
+        // With a wallpaper active every skin keeps its decoration but drops its
+        // opaque fill, so the user's background shows through in all of them.
+        background: Theme.wallpaper-active ? transparent : (Theme.dark ? #0a0c0f : #efe9dd);
     }
     if Theme.skin-aurora : Rectangle {
         x: 0; y: 0;
         width: parent.width;
         height: parent.height;
-        background: Theme.dark ? #070b0a : #e4e8e1;
+        // Over a wallpaper the base goes transparent; the aurora blobs stay on top.
+        background: Theme.wallpaper-active ? transparent : (Theme.dark ? #070b0a : #e4e8e1);
         // .aur .wp is inset -14% and blurred 42px at 62% opacity. Without
         // runtime blur the softness has to be baked into six gradient stops,
         // and the blobs have to be oversized so their edges never land inside
@@ -1794,9 +1797,10 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: parent.height;
         // .chr + .chr .body: paper at the top, cool aluminium at the bottom.
-        background: Theme.dark
+        // Over a wallpaper the base goes transparent and the sheen stays.
+        background: Theme.wallpaper-active ? transparent : (Theme.dark
             ? @linear-gradient(180deg, #1d2126 0%, #16181b 54%, #101214 100%)
-            : @linear-gradient(180deg, #f5f4f0 0%, #efeeea 48%, #e6e4dd 100%);
+            : @linear-gradient(180deg, #f5f4f0 0%, #efeeea 48%, #e6e4dd 100%));
         // .chr .sheen, 104°, at the board's own stops (0 → .55 white → .045
         // black → .35 white → 0). One fixed reflection; no looping animation,
         // because a full-window redraw every frame is exactly what the board's
