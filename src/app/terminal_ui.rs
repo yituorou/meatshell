@@ -501,17 +501,42 @@ pub(super) fn refresh_terminal_selection(win: &AppWindow, bufs: &TermBuffers, ta
     win.window().request_redraw();
 }
 
+/// Whether the OS is in dark mode right now. On macOS `dark-light` reads
+/// `NSApp.effectiveAppearance`, which only moves once AppKit notifies the
+/// application (bundled and usually active); reading the global appearance
+/// default instead keeps following the switch for a `cargo run` window and for
+/// windows the user is not touching.
+pub(super) fn system_is_dark() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSUserDefaults, NSString};
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str("AppleInterfaceStyle");
+        let dark = NSString::from_str("Dark");
+        // Aqua (light) has no AppleInterfaceStyle key at all.
+        Some(
+            unsafe { defaults.stringForKey(&key) }
+                .map(|style| unsafe { style.isEqualToString(&dark) })
+                .unwrap_or(false),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match dark_light::detect() {
+            dark_light::Mode::Dark => Some(true),
+            dark_light::Mode::Light => Some(false),
+            dark_light::Mode::Default => None,
+        }
+    }
+}
+
 /// Resolve the user's saved theme preference to a dark/light bool (mirrors the
 /// startup logic): "light"/"dark" win; otherwise ask the OS, defaulting to dark.
 pub(super) fn theme_pref_is_dark(store: &ConfigStore) -> bool {
     match store.theme_pref() {
         "light" => false,
         "dark" => true,
-        _ => match dark_light::detect() {
-            dark_light::Mode::Light => false,
-            dark_light::Mode::Dark => true,
-            dark_light::Mode::Default => true, // undetectable → dark
-        },
+        _ => system_is_dark().unwrap_or(true), // undetectable → dark
     }
 }
 

@@ -619,21 +619,20 @@ pub(super) fn wire_sidebar_refresh_and_theme(
             }
         });
         let weak = window.as_weak();
+        // `Weak::upgrade` may only run on the UI thread, so the worker never
+        // touches it: the event-loop closure upgrades, probes AppKit and flags
+        // a closed window back through this flag.
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            if weak.upgrade().is_none() {
-                break; // window closed
-            }
-            // `dark-light`'s macOS backend talks to AppKit, so the probe runs on
-            // the UI thread; the worker only paces it.
             let weak_ui = weak.clone();
+            let closed_ui = closed.clone();
             let dead = slint::invoke_from_event_loop(move || {
-                let Some(w) = weak_ui.upgrade() else { return };
-                let Some(dark) = (match dark_light::detect() {
-                    dark_light::Mode::Dark => Some(true),
-                    dark_light::Mode::Light => Some(false),
-                    dark_light::Mode::Default => None,
-                }) else {
+                let Some(w) = weak_ui.upgrade() else {
+                    closed_ui.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                };
+                let Some(dark) = system_is_dark() else {
                     return; // OS could not tell; keep what is on screen
                 };
                 if w.get_theme_pref() == "system" && w.get_dark_mode() != dark {
@@ -641,7 +640,7 @@ pub(super) fn wire_sidebar_refresh_and_theme(
                 }
             })
             .is_err();
-            if dead {
+            if dead || closed.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
         });
