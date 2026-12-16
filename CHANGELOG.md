@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **深浅主题可以跟随系统了（#646）。** 设置 › 壁纸与主题 顶部新增"深浅模式"三选：跟随系统 / 浅色 / 深色。选"跟随系统"后，应用会在系统切换深色或浅色外观时自动跟着变（每两秒探测一次，已开的终端、编辑器与进程窗口一起重新着色，不需要重启或手动点击）；侧栏的深浅按钮仍是快捷方式，点一下就把偏好固定到当前模式。启动时也已按该偏好解析。
+- **The light/dark theme can follow the system (#646).** Settings › Wallpaper & theme now has a three-way "Light / dark" choice: System, Light or Dark. With System, the app follows the OS appearance as it changes (a two-second probe recolours open terminals, the editor and the process window without a restart or a click); the sidebar toggle still pins light or dark when used. The saved preference is honoured at startup too.
+
 
 ## [0.8.8] - 2026-12-14
 
