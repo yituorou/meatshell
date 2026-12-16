@@ -1,4 +1,5 @@
 use crate::terminal::TermBuffers;
+use super::key_caps::KeyCaps;
 #[cfg(any(target_os = "windows", test))]
 use super::state::CtrlKeySide;
 
@@ -86,6 +87,25 @@ pub(crate) fn encode_command_bar_input(command: &str) -> (Option<String>, Vec<u8
     bytes.push(b'\n');
     let history = (!command.is_empty()).then_some(command);
     (history, bytes)
+}
+
+/// Same submission for one specific session, adapting to what the program on
+/// the other end negotiated: when it turned on bracketed paste, the command
+/// travels as a single paste payload followed by Enter. A multi-line command
+/// then cannot be executed line by line halfway through, and the shell sees
+/// the same thing it would see from a paste into the terminal. When the mode
+/// is off, this is the plain form above.
+pub(crate) fn encode_command_bar_input_for(
+    command: &str,
+    bracketed: bool,
+) -> (Option<String>, Vec<u8>) {
+    let trimmed = command.trim_end();
+    if !bracketed || trimmed.is_empty() {
+        return encode_command_bar_input(command);
+    }
+    let mut bytes = encode_pasted_text(trimmed, true);
+    bytes.push(b'\r');
+    (Some(trimmed.to_string()), bytes)
 }
 
 pub(crate) fn encode_pasted_text(text: &str, bracketed: bool) -> Vec<u8> {
@@ -335,10 +355,46 @@ pub(crate) const BACK_TAB_BYTES: &[u8] = b"\x1b[Z";
 /// (and Ctrl/Alt+arrow word jumps were lost the same way). Modified cursor
 /// keys always use the CSI form, also in application-cursor mode, as xterm
 /// does. `None` for keys without a modified form or with no modifier held.
-fn modified_special_key(key: &str, shift: bool, alt: bool, ctrl: bool) -> Option<Vec<u8>> {
+fn modified_special_key(
+    key: &str,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+    modes: &KeyModes<'_>,
+) -> Option<Vec<u8>> {
     let m = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
     if m == 1 {
         return None;
+    }
+    // Shift-only chords that the terminal description names itself (kLFT,
+    // kRIT, kHOM, kEND, kDC) go out exactly as the connected system's
+    // terminfo says, rather than as a guessed xterm sequence.
+    if shift && !alt && !ctrl {
+        let caps = modes.caps;
+        let advertised = match key {
+            "\u{F702}" => caps.shift_left.as_ref(),
+            "\u{F703}" => caps.shift_right.as_ref(),
+            "\u{F729}" => caps.shift_home.as_ref(),
+            "\u{F72B}" => caps.shift_end.as_ref(),
+            "\u{007F}" | "\u{F728}" => caps.shift_delete.as_ref(),
+            _ => None,
+        };
+        if let Some(sequence) = advertised {
+            return Some(sequence.clone());
+        }
+    }
+    // A shell prompt that has not negotiated extended keys edits with
+    // readline's meta bindings (ESC b/f word motion, ESC d kill-word); no
+    // terminfo has a capability naming Alt+arrow. A TUI on the alternate
+    // screen, or a program that enabled modifyOtherKeys, asked for xterm's
+    // modified form instead.
+    if !modes.alt_screen && !modes.extended_keys && !shift {
+        match (key, alt, ctrl) {
+            ("\u{F702}", true, false) => return Some(b"\x1bb".to_vec()),
+            ("\u{F703}", true, false) => return Some(b"\x1bf".to_vec()),
+            ("\u{007F}" | "\u{F728}", true, false) => return Some(b"\x1bd".to_vec()),
+            _ => {}
+        }
     }
     let letter = |final_byte: char| format!("\x1b[1;{m}{final_byte}").into_bytes();
     let tilde = |number: u8| format!("\x1b[{number};{m}~").into_bytes();
@@ -368,6 +424,76 @@ fn modified_special_key(key: &str, shift: bool, alt: bool, ctrl: bool) -> Option
     })
 }
 
+/// Standard (non-application) form of a cursor key. terminfo records the
+/// keypad-transmit sequence for cursor keys — xterm's `ESC O A` — while
+/// DECCKM picks between that and the CSI form at run time; the two differ
+/// only by that leading `O`.
+fn normal_cursor_form(sequence: &[u8]) -> Vec<u8> {
+    if sequence.len() == 3 && sequence[0] == 0x1b && sequence[1] == b'O' {
+        return vec![0x1b, b'[', sequence[2]];
+    }
+    sequence.to_vec()
+}
+
+/// Unmodified special keys, taking their bytes from the terminal description
+/// the session announces (Home/End, PgUp/PgDn, Delete/Insert, F1–F12). For
+/// cursor keys the terminfo entry supplies the application form and DECCKM
+/// picks between it and the standard CSI form.
+fn special_key(key: &str, modes: &KeyModes<'_>) -> Option<Vec<u8>> {
+    let caps = modes.caps;
+    let cursor = |cap: &Option<Vec<u8>>, normal: &[u8], application: &[u8]| -> Option<Vec<u8>> {
+        Some(match (modes.app_cursor, cap) {
+            (true, Some(sequence)) => sequence.clone(),
+            (false, Some(sequence)) => normal_cursor_form(sequence),
+            (true, None) => application.to_vec(),
+            (false, None) => normal.to_vec(),
+        })
+    };
+    let function = |index: usize, fallback: &[u8]| -> Option<Vec<u8>> {
+        Some(caps.function[index].clone().unwrap_or_else(|| fallback.to_vec()))
+    };
+    match key {
+        "\u{F700}" => cursor(&caps.up, b"\x1b[A", b"\x1bOA"),
+        "\u{F701}" => cursor(&caps.down, b"\x1b[B", b"\x1bOB"),
+        "\u{F702}" => cursor(&caps.left, b"\x1b[D", b"\x1bOD"),
+        "\u{F703}" => cursor(&caps.right, b"\x1b[C", b"\x1bOC"),
+        "\u{F729}" => cursor(&caps.home, b"\x1b[H", b"\x1bOH"),
+        "\u{F72B}" => cursor(&caps.end, b"\x1b[F", b"\x1bOF"),
+        "\u{F72C}" => Some(caps.page_up.clone().unwrap_or_else(|| b"\x1b[5~".to_vec())),
+        "\u{F72D}" => Some(caps.page_down.clone().unwrap_or_else(|| b"\x1b[6~".to_vec())),
+        "\u{007F}" | "\u{F728}" => Some(caps.delete.clone().unwrap_or_else(|| b"\x1b[3~".to_vec())),
+        "\u{F704}" => function(0, b"\x1bOP"),
+        "\u{F705}" => function(1, b"\x1bOQ"),
+        "\u{F706}" => function(2, b"\x1bOR"),
+        "\u{F707}" => function(3, b"\x1bOS"),
+        "\u{F708}" => function(4, b"\x1b[15~"),
+        "\u{F709}" => function(5, b"\x1b[17~"),
+        "\u{F70A}" => function(6, b"\x1b[18~"),
+        "\u{F70B}" => function(7, b"\x1b[19~"),
+        "\u{F70C}" => function(8, b"\x1b[20~"),
+        "\u{F70D}" => function(9, b"\x1b[21~"),
+        "\u{F70E}" => function(10, b"\x1b[23~"),
+        "\u{F70F}" => function(11, b"\x1b[24~"),
+        _ => None,
+    }
+}
+
+/// What the terminal state says about how to encode a chord.
+pub(crate) struct KeyModes<'a> {
+    /// DECCKM: the program switched the cursor keys to application mode.
+    pub(crate) app_cursor: bool,
+    /// The program is on the alternate screen (vim, less, tmux…): it parses
+    /// xterm's modified-key sequences itself.
+    pub(crate) alt_screen: bool,
+    /// The program enabled xterm's modifyOtherKeys (`CSI > 4 ; n m`, n > 0):
+    /// it asked for extended modified-key sequences.
+    pub(crate) extended_keys: bool,
+    /// Key sequences the session's announced `TERM` advertises in terminfo.
+    pub(crate) caps: &'a KeyCaps,
+}
+
+/// Encode a key with the built-in xterm-256color profile and no negotiated
+/// terminal state. Kept for callers that only have DECCKM to go on.
 pub(crate) fn key_to_pty_bytes(
     key: &str,
     ctrl: bool,
@@ -375,42 +501,54 @@ pub(crate) fn key_to_pty_bytes(
     shift: bool,
     app_cursor: bool,
 ) -> Vec<u8> {
-    if let Some(sequence) = modified_special_key(key, shift, alt, ctrl) {
+    let caps = crate::terminal::xterm_key_caps();
+    key_to_pty_bytes_with_modes(
+        key,
+        ctrl,
+        alt,
+        shift,
+        &KeyModes {
+            app_cursor,
+            alt_screen: false,
+            extended_keys: false,
+            caps: &caps,
+        },
+    )
+}
+
+pub(crate) fn key_to_pty_bytes_with_modes(
+    key: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    modes: &KeyModes<'_>,
+) -> Vec<u8> {
+    if let Some(sequence) = modified_special_key(key, shift, alt, ctrl, modes) {
         return sequence;
     }
-    let special: Option<&[u8]> = match key {
-        "\u{F700}" => Some(if app_cursor { b"\x1bOA" } else { b"\x1b[A" }),
-        "\u{F701}" => Some(if app_cursor { b"\x1bOB" } else { b"\x1b[B" }),
-        "\u{F702}" => Some(if app_cursor { b"\x1bOD" } else { b"\x1b[D" }),
-        "\u{F703}" => Some(if app_cursor { b"\x1bOC" } else { b"\x1b[C" }),
-        "\u{F729}" => Some(if app_cursor { b"\x1bOH" } else { b"\x1b[H" }),
-        "\u{F72B}" => Some(if app_cursor { b"\x1bOF" } else { b"\x1b[F" }),
-        "\u{F72C}" => Some(b"\x1b[5~"),
-        "\u{F72D}" => Some(b"\x1b[6~"),
-        "\u{007F}" | "\u{F728}" => Some(b"\x1b[3~"),
-        "\u{F704}" => Some(b"\x1bOP"),
-        "\u{F705}" => Some(b"\x1bOQ"),
-        "\u{F706}" => Some(b"\x1bOR"),
-        "\u{F707}" => Some(b"\x1bOS"),
-        "\u{F708}" => Some(b"\x1b[15~"),
-        "\u{F709}" => Some(b"\x1b[17~"),
-        "\u{F70A}" => Some(b"\x1b[18~"),
-        "\u{F70B}" => Some(b"\x1b[19~"),
-        "\u{F70C}" => Some(b"\x1b[20~"),
-        "\u{F70D}" => Some(b"\x1b[21~"),
-        "\u{F70E}" => Some(b"\x1b[23~"),
-        "\u{F70F}" => Some(b"\x1b[24~"),
-        _ => None,
-    };
-    if let Some(sequence) = special {
-        return sequence.to_vec();
+    if let Some(sequence) = special_key(key, modes) {
+        return sequence;
     }
-
+    // Backspace: Alt+Backspace is the readline "delete word backward" chord
+    // and must arrive as ESC DEL like in xterm / GNOME Terminal — without the
+    // ESC prefix it deleted a single character. Ctrl+Backspace is the plain
+    // ^H byte, which is what the shells expect from that chord.
     if key == "\u{0008}" {
-        return vec![0x7f];
+        return match (alt, ctrl) {
+            (true, false) => vec![0x1b, 0x7f],
+            (false, true) => vec![0x08],
+            _ => vec![0x7f],
+        };
     }
-    if key == "\n" && !ctrl && !alt {
-        return vec![0x0d];
+    // Enter: CR alone. Alt+Enter is meta-enter (ESC CR), not a bare LF; with
+    // Ctrl held it stays LF (Ctrl+J).
+    if key == "\n" {
+        if alt && !ctrl {
+            return vec![0x1b, 0x0d];
+        }
+        if !ctrl {
+            return vec![0x0d];
+        }
     }
     if key.is_empty() {
         return Vec::new();
@@ -441,10 +579,16 @@ pub(crate) fn key_to_pty_bytes(
                     b'^' => Some(0x1e),
                     b'_' => Some(0x1f),
                     b'@' => Some(0x00),
+                    // Ctrl+Space is NUL (emacs mark, readline set-mark) and
+                    // Ctrl+/ is US (readline undo), same as xterm / VTE.
+                    b' ' => Some(0x00),
+                    b'/' => Some(0x1f),
                     _ => None,
                 };
                 if let Some(byte) = control {
-                    return vec![byte];
+                    // Alt+Ctrl+letter keeps the ESC prefix: without it the
+                    // chord arrived as the plain Ctrl byte and alt was lost.
+                    return if alt { vec![0x1b, byte] } else { vec![byte] };
                 }
             }
         }
@@ -475,6 +619,42 @@ pub(crate) fn c0_letter_key_down(codepoint: u32) -> bool {
         fn GetKeyState(nVirtKey: i32) -> i16;
     }
     unsafe { (GetKeyState(virtual_key) as u16) & 0x8000 != 0 }
+}
+
+#[cfg(test)]
+mod key_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn alt_backspace_is_escape_del() {
+        // Readline deletes the word before the cursor on ESC DEL; dropping
+        // the prefix turned Alt+Backspace into a plain one-character delete.
+        assert_eq!(key_to_pty_bytes("\u{0008}", false, true, false, false), b"\x1b\x7f");
+        assert_eq!(key_to_pty_bytes("\u{0008}", false, false, false, false), b"\x7f");
+        assert_eq!(key_to_pty_bytes("\u{0008}", true, false, false, false), b"\x08");
+        assert_eq!(key_to_pty_bytes("\u{0008}", false, false, true, false), b"\x7f");
+    }
+
+    #[test]
+    fn alt_enter_is_meta_enter_and_ctrl_enter_is_lf() {
+        assert_eq!(key_to_pty_bytes("\n", false, true, false, false), b"\x1b\r");
+        assert_eq!(key_to_pty_bytes("\n", false, false, false, false), b"\r");
+        assert_eq!(key_to_pty_bytes("\n", true, false, false, false), b"\n");
+    }
+
+    #[test]
+    fn ctrl_space_and_ctrl_slash_match_xterm() {
+        assert_eq!(key_to_pty_bytes(" ", true, false, false, false), vec![0x00]);
+        assert_eq!(key_to_pty_bytes("/", true, false, false, false), vec![0x1f]);
+        assert_eq!(key_to_pty_bytes(" ", false, false, false, false), b" ");
+    }
+
+    #[test]
+    fn ctrl_alt_letter_keeps_the_escape_prefix() {
+        assert_eq!(key_to_pty_bytes("a", true, true, false, false), b"\x1b\x01");
+        assert_eq!(key_to_pty_bytes("a", true, false, false, false), vec![0x01]);
+        assert_eq!(key_to_pty_bytes("a", false, true, false, false), b"\x1ba");
+    }
 }
 
 #[cfg(test)]
@@ -530,6 +710,150 @@ mod back_tab_tests {
     #[test]
     fn back_tab_sequence_is_cbt() {
         assert_eq!(BACK_TAB_BYTES, b"\x1b[Z");
+    }
+}
+
+#[cfg(test)]
+mod adaptive_key_tests {
+    use super::*;
+    use crate::terminal::key_caps::KeyCaps;
+
+    fn xterm() -> KeyCaps {
+        KeyCaps::xterm()
+    }
+
+    fn modes<'a>(
+        caps: &'a KeyCaps,
+        app_cursor: bool,
+        alt_screen: bool,
+        extended_keys: bool,
+    ) -> KeyModes<'a> {
+        KeyModes {
+            app_cursor,
+            alt_screen,
+            extended_keys,
+            caps,
+        }
+    }
+
+    #[test]
+    fn option_arrows_use_readline_meta_keys_at_a_plain_prompt() {
+        // No program negotiated extended keys and nothing is on the alternate
+        // screen: zsh/bash emacs mode binds ESC b / ESC f / ESC d, and
+        // xterm-256color's terminfo has no capability for Alt+arrow, so the
+        // xterm CSI form (`ESC [ 1 ; 3 D`) would be typed literally as `;3D`.
+        let caps = xterm();
+        let shell = modes(&caps, false, false, false);
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F702}", false, true, false, &shell),
+            b"\x1bb"
+        );
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F703}", false, true, false, &shell),
+            b"\x1bf"
+        );
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{007F}", false, true, false, &shell),
+            b"\x1bd"
+        );
+    }
+
+    #[test]
+    fn option_arrows_keep_the_xterm_form_for_a_tui_or_negotiated_program() {
+        let caps = xterm();
+        let alt = modes(&caps, false, true, false);
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F702}", false, true, false, &alt),
+            b"\x1b[1;3D"
+        );
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F703}", false, true, false, &alt),
+            b"\x1b[1;3C"
+        );
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{007F}", false, true, false, &alt),
+            b"\x1b[3;3~"
+        );
+        // modifyOtherKeys (`CSI > 4 ; n m`) says the same thing off the
+        // alternate screen.
+        let negotiated = modes(&caps, false, false, true);
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F702}", false, true, false, &negotiated),
+            b"\x1b[1;3D"
+        );
+        // Ctrl+Left keeps its modifier in both worlds: it was fine before and
+        // some shells bind it.
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F702}", true, false, false, &modes(&caps, false, false, false)),
+            b"\x1b[1;5D"
+        );
+    }
+
+    #[test]
+    fn home_and_end_follow_the_advertised_terminfo_entry() {
+        let caps = xterm();
+        let normal = modes(&caps, false, false, false);
+        // xterm-256color advertises khome = ESC O H, whose standard form is
+        // ESC [ H; DECCKM selects between the two.
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F729}", false, false, false, &normal), b"\x1b[H");
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F729}", false, false, false, &modes(&caps, true, false, false)),
+            b"\x1bOH"
+        );
+        // A linux-console entry (khome = ESC [ 1 ~) is used as it stands.
+        let mut linux = xterm();
+        linux.home = Some(b"\x1b[1~".to_vec());
+        linux.end = Some(b"\x1b[4~".to_vec());
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F729}", false, false, false, &modes(&linux, false, false, false)),
+            b"\x1b[1~"
+        );
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F72B}", false, false, false, &modes(&linux, true, false, false)),
+            b"\x1b[4~"
+        );
+        // An entry that does not define khome falls back to xterm's pair.
+        let mut bare = xterm();
+        bare.home = None;
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F729}", false, false, false, &modes(&bare, false, false, false)),
+            b"\x1b[H"
+        );
+    }
+
+    #[test]
+    fn shift_chords_come_from_the_terminfo_entry_when_it_has_them() {
+        let mut caps = xterm();
+        caps.shift_left = Some(b"\x1b[1;2D".to_vec());
+        caps.shift_right = Some(b"\x1b[1;2C".to_vec());
+        let m = modes(&caps, false, false, false);
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F702}", false, false, true, &m), b"\x1b[1;2D");
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F703}", false, false, true, &m), b"\x1b[1;2C");
+        // A terminal whose terminfo does not name kLFT still gets the xterm
+        // Shift+Left form rather than a plain Left.
+        let mut bare = xterm();
+        bare.shift_left = None;
+        assert_eq!(
+            key_to_pty_bytes_with_modes("\u{F702}", false, false, true, &modes(&bare, false, false, false)),
+            b"\x1b[1;2D"
+        );
+    }
+
+    #[test]
+    fn function_and_editing_keys_use_the_advertised_entry() {
+        let mut caps = xterm();
+        caps.function[0] = Some(b"\x1b[[A".to_vec()); // linux console F1
+        caps.delete = Some(b"\x1b[P".to_vec());
+        caps.page_up = Some(b"\x1b[I".to_vec());
+        let m = modes(&caps, false, false, false);
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F704}", false, false, false, &m), b"\x1b[[A");
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F728}", false, false, false, &m), b"\x1b[P");
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F72C}", false, false, false, &m), b"\x1b[I");
+        // Missing capabilities fall back to xterm's sequences.
+        let bare = xterm();
+        let m = modes(&bare, false, false, false);
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F704}", false, false, false, &m), b"\x1bOP");
+        assert_eq!(key_to_pty_bytes_with_modes("\u{F70F}", false, false, false, &m), b"\x1b[24~");
     }
 }
 

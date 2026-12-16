@@ -5,6 +5,8 @@ mod state;
 pub(crate) mod args;
 #[path = "impls/input.rs"]
 mod input;
+#[path = "impls/key_caps.rs"]
+pub(crate) mod key_caps;
 #[path = "impls/json_output.rs"]
 mod json_output;
 #[path = "impls/charset.rs"]
@@ -44,10 +46,13 @@ pub(crate) use input::build_paste_preview;
 pub(crate) use input::normalize_pasted_newlines;
 pub(crate) use input::{
     bare_ctrl_marker_workaround_enabled, clear_pending_paste,
-    encode_command_bar_input, encode_mouse_event, encode_pasted_text, is_back_tab,
-    is_terminal_interrupt, key_to_pty_bytes, mouse_report_code, BACK_TAB_BYTES, paste_requires_large_review, should_drop_bare_ctrl_marker,
+    encode_command_bar_input, encode_command_bar_input_for, encode_mouse_event, encode_pasted_text, is_back_tab,
+    is_terminal_interrupt, key_to_pty_bytes_with_modes, mouse_report_code, BACK_TAB_BYTES, KeyModes, paste_requires_large_review, should_drop_bare_ctrl_marker,
     store_pending_paste, take_pending_paste, terminal_uses_bracketed_paste, PendingPaste,
 };
+#[cfg(test)]
+pub(crate) use input::key_to_pty_bytes;
+pub(crate) use key_caps::{terminal_key_caps, xterm_key_caps};
 pub(crate) use charset::CharsetTracker;
 pub(crate) use session_log::{default_log_stem, SessionLogSpec, SessionLogger};
 pub(crate) use encoding::TerminalEncoding;

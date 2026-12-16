@@ -581,6 +581,10 @@ export component TerminalView inherits Rectangle {
     callback select-clear();                // drop the local selection, no copy (#542)
     callback select-word(int, int);         // double-click word → select + copy (#287)
     callback select-autoscroll(int);        // auto-scroll while dragging past edge (dir: -1 up / +1 down)
+    // Focus in/out, for programs that asked with DECSET ?1004 (vim, tmux,
+    // neovim). Rust only forwards it while the mode is on, and only for a
+    // focused, visible terminal.
+    callback terminal-focus(bool /* focused */);
 
     // Right-click context-menu anchor + find-bar visibility (private UI state).
     property <length> ctx-x;
@@ -733,6 +737,14 @@ export component TerminalView inherits Rectangle {
                 root.terminal-resize(root.term-cols, root.term-rows);
             }
         }
+        root.terminal-focus(self.visible && Theme.window-focused);
+    }
+    // DECSET ?1004 focus reporting: tell the program when the window loses or
+    // regains keyboard focus, as xterm does. Mirrored through a local binding
+    // because `changed` cannot watch a qualified global property.
+    property <bool> window-has-focus: Theme.window-focused;
+    changed window-has-focus => {
+        root.terminal-focus(root.visible && self.window-has-focus);
     }
 
     focus-defer-timer := Timer {
@@ -1686,6 +1698,26 @@ export component TerminalView inherits Rectangle {
                         // Clipboard access on Windows can deliver WM_KILLFOCUS.
                         // Restore focus explicitly so the cursor keeps blinking.
                         ime-input.focus();
+                        accept
+                    // ── macOS ⌘ cursor jumps ───────────────────────────────
+                    // ⌘←/⌘→ are the line-start / line-end gesture. Send Home
+                    // and End themselves and let Rust encode them from the
+                    // session's terminfo (khome/kend), so the program gets
+                    // exactly the sequence its terminal description names.
+                    // ⌘⌫ kills back to the start of the line: readline's
+                    // Ctrl+U (zsh/bash emacs mode, vim insert mode).
+                    } else if (Theme.is-mac && event.modifiers.control
+                            && !event.modifiers.meta && !event.modifiers.alt
+                            && !event.modifiers.shift
+                            && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                        root.send-key(event.text == Key.LeftArrow ? Key.Home : Key.End,
+                                      false, false, false);
+                        accept
+                    } else if (Theme.is-mac && event.modifiers.control
+                            && !event.modifiers.meta && !event.modifiers.alt
+                            && !event.modifiers.shift && !root.is-alt-screen
+                            && event.text == Key.Backspace) {
+                        root.send-key("u", true, false, false);
                         accept
                     // ── macOS: swallow any other ⌘ combo (control == Cmd here) so it
                     // isn't typed into the shell as a literal character. ──
