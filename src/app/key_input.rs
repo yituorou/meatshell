@@ -3,6 +3,45 @@
 use crate::terminal::ScreenDims as _;
 use super::*;
 
+/// A command whose `#{name}` placeholders still need values (#251).
+struct PendingCommand {
+    tab_id: String,
+    command: String,
+    to_all: bool,
+    names: Vec<String>,
+}
+
+/// Encode and send one command-bar line to its target session(s), then record
+/// it in the command history.
+fn send_command_bar(
+    handles: &Rc<RefCell<HashMap<String, SessionHandle>>>,
+    store: &Rc<RefCell<ConfigStore>>,
+    weak: &slint::Weak<AppWindow>,
+    tab_id: &str,
+    cmd: &str,
+    to_all: bool,
+) {
+    let (history_line, bytes) = encode_command_bar_input(cmd);
+    {
+        let h = handles.borrow();
+        if to_all {
+            for handle in h.values() {
+                handle.send_raw(bytes.clone());
+            }
+        } else if let Some(handle) = h.get(tab_id) {
+            handle.send_raw(bytes);
+        }
+    }
+    if let Some(line) = history_line {
+        let mut s = store.borrow_mut();
+        s.push_command_history(line);
+        let _ = s.save();
+        if let Some(w) = weak.upgrade() {
+            w.set_command_history(history_model(&s));
+        }
+    }
+}
+
 pub(super) fn wire_key_input(
     window: &AppWindow,
     handles: Rc<RefCell<HashMap<String, SessionHandle>>>,
@@ -26,29 +65,78 @@ pub(super) fn wire_key_input(
         let handles_rc = handles.clone();
         let store_rc = store.clone();
         let weak = window.as_weak();
-        window.on_run_command(
-            move |tab_id: SharedString, cmd: SharedString, to_all: bool| {
-                let (history_line, bytes) = encode_command_bar_input(&cmd);
-                {
-                    let h = handles_rc.borrow();
-                    if to_all {
-                        for handle in h.values() {
-                            handle.send_raw(bytes.clone());
+        // A command carrying `#{name}` placeholders (#251) waits here while the
+        // parameter dialog collects the values.
+        let pending: Rc<RefCell<Option<PendingCommand>>> = Rc::new(RefCell::new(None));
+        {
+            let pending = pending.clone();
+            let handles_rc = handles_rc.clone();
+            let store_rc = store_rc.clone();
+            let weak = weak.clone();
+            window.on_run_command(
+                move |tab_id: SharedString, cmd: SharedString, to_all: bool| {
+                    let names = placeholders(&cmd);
+                    if !names.is_empty() {
+                        if let Some(w) = weak.upgrade() {
+                            let label_row: Vec<SharedString> =
+                                names.iter().map(|name| name.as_str().into()).collect();
+                            let value_row: Vec<SharedString> =
+                                names.iter().map(|_| "".into()).collect();
+                            w.set_param_names(ModelRc::from(Rc::new(VecModel::from(label_row))));
+                            w.set_param_values(ModelRc::from(Rc::new(VecModel::from(value_row))));
+                            w.set_param_prompt_open(true);
                         }
-                    } else if let Some(handle) = h.get(tab_id.as_str()) {
-                        handle.send_raw(bytes);
+                        *pending.borrow_mut() = Some(PendingCommand {
+                            tab_id: tab_id.to_string(),
+                            command: cmd.to_string(),
+                            to_all,
+                            names,
+                        });
+                        return;
                     }
+                    send_command_bar(&handles_rc, &store_rc, &weak, tab_id.as_str(), &cmd, to_all);
+                },
+            );
+        }
+        {
+            let pending = pending.clone();
+            let handles_rc = handles_rc.clone();
+            let store_rc = store_rc.clone();
+            let weak = weak.clone();
+            window.on_submit_command_params(move |values: ModelRc<SharedString>| {
+                let Some(request) = pending.borrow_mut().take() else {
+                    return;
+                };
+                if let Some(w) = weak.upgrade() {
+                    w.set_param_prompt_open(false);
                 }
-                if let Some(line) = history_line {
-                    let mut s = store_rc.borrow_mut();
-                    s.push_command_history(line);
-                    let _ = s.save();
-                    if let Some(w) = weak.upgrade() {
-                        w.set_command_history(history_model(&s));
-                    }
+                let pairs: Vec<(String, String)> = request
+                    .names
+                    .iter()
+                    .cloned()
+                    .zip(values.iter().map(|value| value.to_string()))
+                    .collect();
+                let command = fill_placeholders(&request.command, &pairs);
+                send_command_bar(
+                    &handles_rc,
+                    &store_rc,
+                    &weak,
+                    &request.tab_id,
+                    &command,
+                    request.to_all,
+                );
+            });
+        }
+        {
+            let pending = pending.clone();
+            let weak = weak.clone();
+            window.on_cancel_command_params(move || {
+                pending.borrow_mut().take();
+                if let Some(w) = weak.upgrade() {
+                    w.set_param_prompt_open(false);
                 }
-            },
-        );
+            });
+        }
     }
     // Copy a history command to the clipboard (#96).
     {

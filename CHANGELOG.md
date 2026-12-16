@@ -5,6 +5,11 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **快捷命令可以带参数了（#251）。** 命令里写 `#{名称}` 就是一个待填参数：`tail -f /var/log/#{service}.log` 在运行时先弹出参数窗，填好 `service` 再发送；同一个参数出现多次只问一次，留空的字段保持 `#{名称}` 原样，不会悄悄变成空串。命令框、历史记录和"发送到全部"走同一条执行路径，所以带参数的模板在哪都能用。`${HOME}`、`awk '{print $1}'` 这类 shell/awk 花括号不会被误认成参数。
+- **命令框里可以直接挑远端路径（#251）。** 命令栏新增文件夹按钮，打开后可浏览当前会话的远端目录：点文件夹进入、点文件把完整路径插到命令输入框，也可以"使用此文件夹"插入当前目录。选择器复用 SFTP 通道读取目录，但不会移动、刷新或改动文件面板和左侧目录树。SFTP 还没连上时会直接说明原因。
+- **Quick commands can take parameters (#251).** `#{name}` in a saved command is a field to fill: `tail -f /var/log/#{service}.log` opens a small dialog, asks for `service`, then sends the resolved command. A repeated name is asked once, and a blank field keeps the `#{name}` text instead of silently becoming empty. The command bar, the history and "All sessions" share the same path, so templates work everywhere. Shell and awk braces such as `${HOME}` and `awk '{print $1}'` are not mistaken for parameters.
+- **Pick a remote path right from the command bar (#251).** A folder button opens a browser for the session's remote folders: clicking a folder descends into it, clicking a file inserts its full path into the command input, and "Use this folder" inserts the current one. The picker reads folders over the SFTP channel without moving, refreshing or otherwise touching the file panel or its tree, and says so when SFTP is not connected yet.
+
 
 ## [0.8.8] - 2026-12-14
 

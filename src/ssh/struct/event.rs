@@ -112,6 +112,12 @@ pub enum SessionEvent {
         path: String,
         names: Vec<String>,
     },
+    /// A folder listing for the command bar's path picker (#251). Like a peek
+    /// this never navigates the panel or touches its tree.
+    SftpPickerEntries {
+        path: String,
+        entries: Vec<RemoteEntry>,
+    },
     /// Free-form SFTP status message (progress, errors, etc.).
     SftpStatus(String),
     /// A directory listing failed (e.g. permission denied): show the message and
