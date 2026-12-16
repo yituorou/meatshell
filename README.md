@@ -28,6 +28,8 @@ JVM 压到几十 MB 原生级别。
 
 下载 `meatshell-*-windows-x86_64.zip`，解压后双击 `meatshell.exe`。
 
+系统要求 **Windows 10（1607）或更高，含 Windows Server 2016+**。Windows 8.1 / Server 2012 R2 缺少 GUI 依赖使用的 `SystemParametersInfoForDpi`（Windows 10 1607 才引入），双击会提示「无法定位程序输入点」；这是系统 API 缺失，不是安装包损坏，升级系统后即可正常运行（MSI 安装器会在安装前拦截并提示）。
+
 ### Linux
 
 ```bash

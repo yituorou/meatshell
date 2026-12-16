@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **明确 Windows 最低版本（#639）。** Windows 8.1 / Server 2012 R2 双击会提示「无法定位程序输入点 SystemParametersInfoForDpi」：该 API 是 Windows 10 1607 才引入的，GUI 依赖栈（winit / Slint）启动时就要用到，项目代码无法绕过。README 现已写明需要 Windows 10（1607）或更高（含 Server 2016+），MSI 安装器也会在安装前检测系统版本并给出说明，不再让用户装完才发现打不开。
+- **Windows minimum version is now stated (#639).** On Windows 8.1 / Server 2012 R2 the app fails at launch with "entry point not found: SystemParametersInfoForDpi" — that API arrived in Windows 10 1607 and the GUI stack (winit / Slint) imports it, so no project-level workaround exists. The README now states Windows 10 (1607)+ / Server 2016+, and the MSI installer checks the OS version up front instead of letting the install finish and the app fail to start.
+
 
 ## [0.8.8] - 2026-12-14
 

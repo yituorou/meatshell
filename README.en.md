@@ -30,6 +30,8 @@ Every `v*` tag triggers a GitHub Actions build that produces native binaries for
 
 Download `meatshell-*-windows-x86_64.zip`, unzip, and run `meatshell.exe`.
 
+Requires **Windows 10 (1607) or newer, including Windows Server 2016+**. Windows 8.1 / Server 2012 R2 lack `SystemParametersInfoForDpi` (introduced in Windows 10 1607), which the GUI stack imports, so launching shows "entry point not found"; that is a missing system API rather than a broken download, and upgrading the OS fixes it. The MSI installer refuses to install on those systems and explains why.
+
 ### Linux
 
 ```bash
