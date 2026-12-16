@@ -132,6 +132,15 @@ export struct TerminalState {
     // Path completion caches (see sftp_complete.rs): one per path-bar side.
     sftp-suggest: SftpPathSuggestions,
     sftp-local-suggest: SftpPathSuggestions,
+    // Command-bar remote path picker (#251): per tab, so switching tabs returns
+    // to the folder the picker was browsing.
+    picker-open: bool,
+    picker-path: string,
+    picker-entries: [SftpEntry],
+    picker-loading: bool,
+    picker-message: string,
+    picker-insert: string,        // path to append to the command input
+    picker-insert-sequence: int,  // bumped to trigger the append
     font-size: int,             // per-session zoom override in px (0 = follow window)
     tunnels: [TunnelInfo],      // runtime SSH tunnels (#206)
     sftp-collapsed: bool,       // SFTP panel minimised — per session (#v0.5)
@@ -735,6 +744,19 @@ export component AppWindow inherits Window {
     in property <[string]> history-preview;          // history-view flattened to one line each (#419)
     in property <[bool]> history-is-command;         // row is a $PATH command, not history (#583)
     callback run-command(string /* tab-id */, string /* cmd */, bool /* to-all */);
+    // Command-bar remote path picker (#251): browse the session's folders and
+    // insert a path into the command input.
+    callback pick-remote-path(string /* tab-id */);
+    callback pick-remote-entry(string /* tab-id */, string /* path */, bool /* is-dir */);
+    callback close-picker(string /* tab-id */);
+    // A command with `#{name}` placeholders (#251) opens this dialog first; the
+    // values line up with `param-names`, and confirming sends the resolved
+    // command exactly as `run-command` would have.
+    in-out property <bool> param-prompt-open: false;
+    in-out property <[string]> param-names;
+    in-out property <[string]> param-values;
+    callback submit-command-params([string] /* values */);
+    callback cancel-command-params();
     callback copy-text(string);                 // copy a history command (#96)
     callback delete-history(int /* index */);   // remove a history entry (#96)
     callback delete-history-cmd(string /* cmd */);   // remove a history entry by command (#101)
@@ -1409,6 +1431,7 @@ export component AppWindow inherits Window {
         root.hostkey-prompt-open ? ModalKind.host-key :
         root.confirm-delete-open ? ModalKind.delete-confirm :
         root.paste-confirm-open ? ModalKind.paste-confirm :
+        root.param-prompt-open ? ModalKind.command-params :
         root.qcg-open ? ModalKind.command-group :
         root.sftp-prompt-open ? ModalKind.sftp-prompt :
         root.chmod-open ? ModalKind.permissions :
@@ -2827,6 +2850,16 @@ export component AppWindow inherits Window {
                         history-preview: root.history-preview;
                         history-is-command: root.history-is-command;
                         run-command(cmd, all) => { root.run-command(term.id, cmd, all); }
+                        picker-open: term.picker-open;
+                        picker-path: term.picker-path;
+                        picker-entries: term.picker-entries;
+                        picker-loading: term.picker-loading;
+                        picker-message: term.picker-message;
+                        picker-insert: term.picker-insert;
+                        picker-insert-sequence: term.picker-insert-sequence;
+                        pick-remote-path() => { root.pick-remote-path(term.id); }
+                        pick-remote-entry(path, is-dir) => { root.pick-remote-entry(term.id, path, is-dir); }
+                        close-picker() => { root.close-picker(term.id); }
                         copy-text(t) => { root.copy-text(t); }
                         delete-history(i) => { root.delete-history(i); }
                         delete-history-cmd(c) => { root.delete-history-cmd(c); }
@@ -4884,6 +4917,92 @@ export component AppWindow inherits Window {
                             root.submit-quick-group(root.qcg-orig, root.qcg-name);
                             root.qcg-open = false;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Command parameters (#251): fill `#{name}` placeholders ------------
+    if root.param-prompt-open : ModalLayer {
+        is-open: true;
+        is-mac: root.is-mac;
+        covered: root.active-modal != ModalKind.command-params;
+        cancel-requested => { root.cancel-command-params(); }
+        width: parent.width;
+        height: parent.height;
+        background: #00000080;
+        dismiss-on-backdrop: true;
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px;
+            height: 360px;
+            background: Theme.popup-bg;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000a0;
+            TouchArea {}   // swallow inside clicks
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: @tr("Command parameters");
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-lg;
+                    font-weight: 700;
+                }
+                Text {
+                    text: @tr("Fill the fields the command asks for; a blank field stays as written.");
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-xs;
+                    wrap: word-wrap;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, param-col.preferred-height);
+                    param-col := VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for name[i] in root.param-names : VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: name;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-sm;
+                            }
+                            LineEdit {
+                                text: i < root.param-values.length ? root.param-values[i] : "";
+                                font-family: Theme.ui-font-family;
+                                placeholder-text: @tr("Value");
+                                edited(v) => {
+                                    if (i < root.param-values.length) {
+                                        root.param-values[i] = v;
+                                    }
+                                }
+                                accepted => {
+                                    root.submit-command-params(root.param-values);
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: root.lang-en ? "Cancel" : "取消";
+                        clicked => { root.cancel-command-params(); }
+                    }
+                    Button {
+                        text: root.lang-en ? "Run" : "运行";
+                        primary: true;
+                        clicked => { root.submit-command-params(root.param-values); }
                     }
                 }
             }

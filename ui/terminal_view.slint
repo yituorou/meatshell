@@ -453,6 +453,18 @@ export component TerminalView inherits Rectangle {
     // Enter runs history-view[history-selected].
     property <int> history-selected: 0;
     callback run-command(string /* cmd */, bool /* to-all */);
+    // Remote path picker (#251): browse the session's folders and insert a path
+    // into the command input.
+    in property <bool> picker-open: false;
+    in property <string> picker-path;
+    in property <[SftpEntry]> picker-entries;
+    in property <bool> picker-loading;
+    in property <string> picker-message;
+    in property <string> picker-insert;
+    in property <int> picker-insert-sequence;
+    callback pick-remote-path();
+    callback pick-remote-entry(string /* path */, bool /* is-dir */);
+    callback close-picker();
     callback manage-quick-commands();          // open the add/edit/delete dialog
     callback quick-dock-drag-move(length, length);
     callback quick-dock-drag-end();
@@ -628,6 +640,17 @@ export component TerminalView inherits Rectangle {
                 cmd-input.text = root.quick-external-command;
                 cmd-input.focus();
             }
+        }
+    }
+
+    // A picked remote path lands in the command input; the sequence makes one
+    // pick one insertion even when the same path is chosen twice (#251).
+    changed picker-insert-sequence => {
+        if (root.picker-insert != "") {
+            cmd-input.text = cmd-input.text == ""
+                ? root.picker-insert
+                : cmd-input.text + " " + root.picker-insert;
+            cmd-input.focus();
         }
     }
 
@@ -1958,9 +1981,13 @@ export component TerminalView inherits Rectangle {
 
             // Outside-click backdrop: covers the terminal above so clicking
             // anywhere out of an open popup dismisses it.
-            if root.quick-open || root.history-open : TouchArea {
+            if root.quick-open || root.history-open || root.picker-open : TouchArea {
                 x: 0; y: -2000px; width: parent.width; height: 2000px;
-                clicked => { root.quick-open = false; root.history-open = false; }
+                clicked => {
+                    root.quick-open = false;
+                    root.history-open = false;
+                    if (root.picker-open) { root.close-picker(); }
+                }
             }
 
             HorizontalLayout {
@@ -2180,6 +2207,24 @@ export component TerminalView inherits Rectangle {
                            font-size: Theme.fs-md; horizontal-alignment: center; vertical-alignment: center; }
                 }
 
+                // Remote path picker (#251): insert a path from the session's
+                // folders into the command input.
+                Rectangle {
+                    width: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: pick-ta.has-hover || root.picker-open ? Theme.bg-hover : Theme.bg-elevated;
+                    pick-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.quick-open = false;
+                            root.history-open = false;
+                            root.pick-remote-path();
+                        }
+                    }
+                    Text { text: "\u{E2C7}"; font-family: "Material Icons"; color: Theme.text-secondary;
+                           font-size: Theme.fs-md; horizontal-alignment: center; vertical-alignment: center; }
+                }
+
                 // Send-to-all toggle.
                 Rectangle {
                     width: all-row.preferred-width + 14px;
@@ -2217,6 +2262,142 @@ export component TerminalView inherits Rectangle {
                         alignment: center;
                         Text { text: @tr("Send"); color: #ffffff; font-size: Theme.fs-sm;
                                vertical-alignment: center; }
+                    }
+                }
+            }
+
+            // --- Remote path picker (opens upward) (#251) --------------------
+            if root.picker-open : Rectangle {
+                x: 8px;
+                width: 420px;
+                height: min(320px, picker-body.preferred-height + 8px);
+                y: -self.height - 2px;
+                background: Theme.popup-bg;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: #00000070;
+                TouchArea {}  // swallow clicks
+                picker-body := VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    // Header: current folder, up one level, use it, close.
+                    HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        Text {
+                            text: root.picker-path;
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-xs;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle {
+                            width: pick-up-row.preferred-width + 12px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-up-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-up-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.pick-remote-entry("..", true); }
+                            }
+                            pick-up-row := Text {
+                                text: @tr("Up");
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            width: pick-use-row.preferred-width + 12px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-use-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-use-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.pick-remote-entry(root.picker-path, false); }
+                            }
+                            pick-use-row := Text {
+                                text: @tr("Use this folder");
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            width: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-close-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close-picker(); }
+                            }
+                            Text {
+                                text: "\u{E5CD}";
+                                font-family: "Material Icons";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-sm;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if root.picker-loading : Text {
+                        text: @tr("Loading...");
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        height: 28px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    if !root.picker-loading && root.picker-message != "" : Text {
+                        text: root.picker-message;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        height: 28px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.picker-entries.length > 0 : Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, picker-list.preferred-height);
+                        picker-list := VerticalLayout {
+                            alignment: start;
+                            for entry in root.picker-entries : Rectangle {
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: picker-row-ta.has-hover ? Theme.bg-hover : transparent;
+                                picker-row-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-remote-entry(entry.full-path, entry.is-dir); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: entry.is-dir ? "\u{E2C7}" : "\u{E8A5}";
+                                        font-family: "Material Icons";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: entry.is-dir ? entry.name + "/" : entry.name;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

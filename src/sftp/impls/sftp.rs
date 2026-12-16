@@ -44,6 +44,11 @@ impl SftpHandle {
     pub fn peek_dir(&self, path: String) {
         let _ = self.commands.send(SftpCommand::PeekDir(path));
     }
+    /// Command-bar path picker: every entry in `path`, without navigating the
+    /// panel (#251).
+    pub fn peek_entries(&self, path: String) {
+        let _ = self.commands.send(SftpCommand::PeekEntries(path));
+    }
     pub fn refresh_dir(&self, path: String) {
         let _ = self.commands.send(SftpCommand::RefreshDir(path));
     }
@@ -673,6 +678,21 @@ async fn run_sftp(
                     Err(_) => Vec::new(),
                 };
                 let _ = events.send(SessionEvent::SftpDirPeek { path, names });
+            }
+
+            // Command-bar path picker (#251): the whole folder, sorted the way
+            // the picker shows it — folders first, then by name.
+            SftpCommand::PeekEntries(path) => {
+                let mut entries = match list_dir_impl(&sftp, &path).await {
+                    Ok(entries) => entries,
+                    Err(_) => Vec::new(),
+                };
+                entries.sort_by(|a, b| {
+                    b.is_dir
+                        .cmp(&a.is_dir)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+                let _ = events.send(SessionEvent::SftpPickerEntries { path, entries });
             }
 
             SftpCommand::RefreshDir(path) => {
