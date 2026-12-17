@@ -283,10 +283,27 @@ async fn run_local(
         });
     }
 
+    let mut interrupt_epoch = 0u64;
     while let Some(cmd) = commands.recv().await {
         match cmd {
             SessionCommand::RawInput(bytes) => {
                 tracing::debug!("local pty write len={} bytes", bytes.len());
+                let is_interrupt = crate::ssh::input_contains_interrupt(&bytes);
+                let mut guard = writer.lock().unwrap();
+                if guard.write_all(&bytes).and_then(|_| guard.flush()).is_err() {
+                    let _ = events.send(SessionEvent::Closed(t("写入失败", "write failed").into()));
+                    break;
+                }
+                if is_interrupt {
+                    interrupt_epoch = interrupt_epoch.saturating_add(1);
+                    let _ = events.send(SessionEvent::InterruptEpoch(interrupt_epoch));
+                }
+            }
+            SessionCommand::TerminalReply { bytes, epoch } => {
+                if !crate::ssh::should_forward_terminal_reply(epoch, interrupt_epoch) {
+                    continue;
+                }
+                tracing::debug!("local pty terminal reply len={} bytes", bytes.len());
                 let mut guard = writer.lock().unwrap();
                 if guard.write_all(&bytes).and_then(|_| guard.flush()).is_err() {
                     let _ = events.send(SessionEvent::Closed(t("写入失败", "write failed").into()));
