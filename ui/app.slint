@@ -1922,16 +1922,19 @@ export component AppWindow inherits Window {
             spacing: 0;
 
             // macOS immersive bar: a strip under the native traffic-light buttons.
-            // Frosted like the other panels (bg-panel) so it matches in both themes —
-            // a plain transparent strip would show the raw wallpaper here and look dark
-            // in light mode. Left as a plain reserve (no TouchArea) so macOS's own title
-            // bar keeps handling the window drag in this region.
+            // Without a wallpaper it is frosted like the other panels (bg-panel) so
+            // it matches in both themes; with one it turns transparent so the image
+            // reaches the top edge (see the background below). Left as a plain
+            // reserve (no TouchArea) so macOS's own title bar keeps handling the
+            // window drag in this region.
             if root.titlebar-inset > 0px : Rectangle {
                 height: root.titlebar-inset;
                 // The board's title bar is its own gradient, one step above the
                 // window body, with a 1px rule underneath — that pair is what
                 // makes the signal strip below it read as a recessed channel.
-                background: Theme.skin-signal
+                // With a wallpaper it steps aside like every other surface, so
+                // the image covers the window all the way to the top edge.
+                background: root.wallpaper-active ? transparent : Theme.skin-signal
                     ? (Theme.dark
                         ? @linear-gradient(180deg, #111419 0%, #0d1014 100%)
                         : @linear-gradient(180deg, #fbf7ef 0%, #f6f0e5 100%))
