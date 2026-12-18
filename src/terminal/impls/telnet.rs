@@ -321,6 +321,7 @@ async fn run_telnet(
     // Saved credentials answer the first login / password prompts (#507).
     let mut autologin = AutoLogin::new(&session.user, &session.password);
     let connected_at = Instant::now();
+    let mut interrupt_epoch = 0u64;
 
     loop {
         tokio::select! {
@@ -329,6 +330,24 @@ async fn run_telnet(
                     Some(SessionCommand::RawInput(bytes)) => {
                         // Never log keystroke bytes — they can be passwords (#15).
                         tracing::debug!("telnet write len={} bytes", bytes.len());
+                        let is_interrupt = crate::ssh::input_contains_interrupt(&bytes);
+                        let out = wire_input(&encoder, &bytes);
+                        if wr.write_all(&out).await.is_err() {
+                            let _ = events.send(SessionEvent::Closed(
+                                t("写入失败", "write failed").into()));
+                            break;
+                        }
+                        let _ = wr.flush().await;
+                        if is_interrupt {
+                            interrupt_epoch = interrupt_epoch.saturating_add(1);
+                            let _ = events.send(SessionEvent::InterruptEpoch(interrupt_epoch));
+                        }
+                    }
+                    Some(SessionCommand::TerminalReply { bytes, epoch }) => {
+                        if !crate::ssh::should_forward_terminal_reply(epoch, interrupt_epoch) {
+                            continue;
+                        }
+                        tracing::debug!("telnet terminal reply len={} bytes", bytes.len());
                         let out = wire_input(&encoder, &bytes);
                         if wr.write_all(&out).await.is_err() {
                             let _ = events.send(SessionEvent::Closed(

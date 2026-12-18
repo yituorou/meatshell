@@ -15,6 +15,12 @@ pub enum SessionEvent {
     Status(String),
     /// A chunk of stdout/stderr output from the remote shell.
     Output(String),
+    /// Fence emitted by a session worker right after writing an interrupt
+    /// (`Ctrl+C`, `0x03`) to the PTY. Output queued before this fence belongs to
+    /// an earlier epoch, so any terminal-query reply (`CSI 6n` CPR, etc.)
+    /// produced from that pre-interrupt output is dropped instead of being sent
+    /// after `0x03` and echoed by the shell.
+    InterruptEpoch(u64),
     /// Connection is up.
     Connected,
     /// Connection closed (either cleanly or after an error).

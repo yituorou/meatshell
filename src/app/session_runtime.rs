@@ -1,5 +1,17 @@
 use super::*;
 
+pub(super) fn latest_interrupt_epoch_in_batch(batch: &[SessionEvent], current: u64) -> u64 {
+    batch
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::InterruptEpoch(epoch) => Some(*epoch),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(current)
+        .max(current)
+}
+
 /// When a firehose queue contains stale output ahead of its terminal `Closed`
 /// event, keep the close notification and discard the obsolete output. The
 /// disconnected tab is going to be reset anyway; replaying those bytes only
@@ -172,6 +184,9 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
             // This survives drain batches, so a stream of small events cannot
             // evade the frame checkpoint merely because of thread timing.
             let mut ingested_since_checkpoint = 0usize;
+            // Tracks the worker's latest `Ctrl+C` (`0x03`) fence observed in
+            // FIFO order alongside `SessionEvent::Output`.
+            let mut current_interrupt_epoch = 0u64;
             loop {
                 // Block for the first event, then sweep up everything else that's
                 // already queued. A burst — e.g. `tail -f` on a busy log (#171) —
@@ -309,17 +324,27 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                         _ => 0,
                     })
                     .sum();
+                let latest_batch_interrupt_epoch =
+                    latest_interrupt_epoch_in_batch(&ui_batch, current_interrupt_epoch);
                 let has_immediate_ui_events = ui_batch.iter().any(event_requires_immediate_ui);
                 let mut dirty_since_request = false;
                 let mut ui_only: Vec<SessionEvent> = Vec::with_capacity(ui_batch.len());
                 for evt in ui_batch {
                     match evt {
+                        SessionEvent::InterruptEpoch(epoch) => {
+                            current_interrupt_epoch = current_interrupt_epoch.max(epoch);
+                        }
                         SessionEvent::Output(chunk) => {
                             let chunk_len = chunk.len();
                             let reply =
                                 ingest_terminal_output(&rt.bufs, &tab_id_pump, chunk.as_bytes());
-                            if !reply.is_empty() {
-                                let _ = terminal_reply_tx.send(SessionCommand::RawInput(reply));
+                            if !reply.is_empty()
+                                && current_interrupt_epoch >= latest_batch_interrupt_epoch
+                            {
+                                let _ = terminal_reply_tx.send(SessionCommand::TerminalReply {
+                                    bytes: reply,
+                                    epoch: current_interrupt_epoch,
+                                });
                             }
                             remaining_output_bytes =
                                 remaining_output_bytes.saturating_sub(chunk_len);
@@ -458,5 +483,18 @@ mod tests {
         let mut session = Session::new_empty();
         session.kind = SessionKind::Telnet;
         assert!(!should_start_sftp(&session));
+    }
+
+    #[test]
+    fn latest_interrupt_epoch_in_batch_detects_newer_fence() {
+        use super::{SessionEvent, latest_interrupt_epoch_in_batch};
+
+        let batch = vec![
+            SessionEvent::Output("before\x1b[6n".into()),
+            SessionEvent::InterruptEpoch(2),
+            SessionEvent::Output("after\x1b[6n".into()),
+        ];
+        assert_eq!(latest_interrupt_epoch_in_batch(&batch, 1), 2);
+        assert_eq!(latest_interrupt_epoch_in_batch(&batch, 3), 3);
     }
 }

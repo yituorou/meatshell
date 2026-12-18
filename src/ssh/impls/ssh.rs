@@ -2800,6 +2800,7 @@ async fn run_session(
     let terminal_encoder = crate::terminal::TerminalEncoding::new(&session.encoding);
     let mut trigger_engine = TriggerEngine::new(&session.triggers);
     let mut cwd_tracker = CwdTracker::new(prompt_setup_supported);
+    let mut interrupt_epoch = 0u64;
 
     // --- Main pump ------------------------------------------------------
     loop {
@@ -2930,6 +2931,28 @@ async fn run_session(
                             }
                         }
                         cwd_tracker.input(&bytes);
+                        let is_interrupt = input_contains_interrupt(&bytes);
+                        let bytes = terminal_encoder.encode(&bytes);
+                        if let Err(err) = channel.data(&bytes[..]).await {
+                            let _ = events.send(SessionEvent::Closed(format!("{}: {err}", t("写入失败", "write failed"))));
+                            break;
+                        }
+                        if is_interrupt {
+                            interrupt_epoch = interrupt_epoch.saturating_add(1);
+                            let _ = events.send(SessionEvent::InterruptEpoch(interrupt_epoch));
+                        }
+                    }
+                    Some(SessionCommand::TerminalReply { bytes, epoch }) => {
+                        if !should_forward_terminal_reply(epoch, interrupt_epoch) {
+                            tracing::debug!(
+                                reply_epoch = epoch,
+                                interrupt_epoch,
+                                len = bytes.len(),
+                                "dropping stale terminal reply after Ctrl+C"
+                            );
+                            continue;
+                        }
+                        tracing::debug!("ssh terminal reply len={} bytes", bytes.len());
                         let bytes = terminal_encoder.encode(&bytes);
                         if let Err(err) = channel.data(&bytes[..]).await {
                             let _ = events.send(SessionEvent::Closed(format!("{}: {err}", t("写入失败", "write failed"))));

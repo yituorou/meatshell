@@ -165,16 +165,31 @@ async fn run_serial(
     });
 
     // --- Command pump -------------------------------------------------------
+    let mut interrupt_epoch = 0u64;
     while let Some(cmd) = commands.recv().await {
         match cmd {
             SessionCommand::RawInput(bytes) => {
                 // Never log keystroke bytes — they can be passwords (#15).
                 tracing::debug!("serial write len={} bytes", bytes.len());
+                let is_interrupt = crate::ssh::input_contains_interrupt(&bytes);
                 // Hand off without waiting: each keystroke used to await its
                 // own blocking write, so held keys queued up and kept acting
                 // after release (#534). The I/O thread writes them in order.
                 if write_tx.send(encoder.encode(&bytes)).is_err() {
                     break; // I/O thread ended (and reported why).
+                }
+                if is_interrupt {
+                    interrupt_epoch = interrupt_epoch.saturating_add(1);
+                    let _ = events.send(SessionEvent::InterruptEpoch(interrupt_epoch));
+                }
+            }
+            SessionCommand::TerminalReply { bytes, epoch } => {
+                if !crate::ssh::should_forward_terminal_reply(epoch, interrupt_epoch) {
+                    continue;
+                }
+                tracing::debug!("serial terminal reply len={} bytes", bytes.len());
+                if write_tx.send(encoder.encode(&bytes)).is_err() {
+                    break;
                 }
             }
             // A serial line has no window size; nothing to propagate.

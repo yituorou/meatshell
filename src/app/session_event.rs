@@ -81,6 +81,7 @@ pub(super) fn apply_session_event_to_window(
             ingest_local_terminal_output(bufs, tab_id, chunk.as_bytes());
             request_tab_render_from_ui(win.as_weak(), tab_id, bufs, gates);
         }
+        SessionEvent::InterruptEpoch(_) => {}
         SessionEvent::Connected => {
             if win.get_active_tab_id().as_str() == tab_id {
                 collapse_home_after_connect(win);
