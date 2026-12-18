@@ -5,6 +5,10 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+
+- **所有外观皮肤都能换背景了。** 之前 signal / aurora / chrome 三套皮肤会用不透明底色盖住壁纸，只有经典皮肤能看到自定义背景。现在选了壁纸时三套皮肤都让出底色、保留各自的装饰（信号条、极光光斑、液态 chrome 高光），壁纸在全部皮肤下都可见；不选壁纸时皮肤外观与原来一致。
+- **Every appearance skin supports a wallpaper.** signal, aurora and chrome used to paint an opaque base over the wallpaper, so only the classic skin showed a chosen background. With a wallpaper active the three skins now drop their base fill and keep their decoration (signal strip, aurora blobs, liquid-chrome sheen), so the wallpaper shows in all of them; without one the skins look exactly as before.
+
 - **深浅主题可以跟随系统了（#646）。** 设置 › 壁纸与主题 顶部新增"深浅模式"三选：跟随系统 / 浅色 / 深色。选"跟随系统"后，应用会在系统切换深色或浅色外观时自动跟着变（每两秒探测一次，已开的终端、编辑器与进程窗口一起重新着色，不需要重启或手动点击）；侧栏的深浅按钮仍是快捷方式，点一下就把偏好固定到当前模式。启动时也已按该偏好解析。
 - **The light/dark theme can follow the system (#646).** Settings › Wallpaper & theme now has a three-way "Light / dark" choice: System, Light or Dark. With System, the app follows the OS appearance as it changes (a two-second probe recolours open terminals, the editor and the process window without a restart or a click); the sidebar toggle still pins light or dark when used. The saved preference is honoured at startup too.
 
@@ -20,6 +24,7 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 - **发布流程补齐了 RPM 打包。** 0.8.8 的更新日志里提到了 `.rpm` 安装包，应用内更新也会去找它，但发版流程里那一节从来没进主干：生成、上传产物、附到 GitHub Release 三步都缺，所以发布页上根本没有这个文件。现在三步都在，Linux 构建会顺带产出 `meatshell-<版本>-linux-<架构>.rpm`。
 - **The release workflow builds the RPM again.** The 0.8.8 notes announced `.rpm` packages and the in-app updater looks for them, but the workflow steps that generate, upload and attach the file never reached the main branch, so no release ever carried one. All three are back: a Linux build now also produces `meatshell-<version>-linux-<arch>.rpm`.
+
 
 
 ## [0.8.8] - 2026-12-14
