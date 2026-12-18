@@ -1123,6 +1123,7 @@ export component AppWindow inherits Window {
     in-out property <length> sftp-panel-height: 220px; // shared; lets Rust locate the drop zone
     in-out property <length> sftp-panel-width: 380px;  // SFTP extent when docked left/right
     in-out property <string> sftp-dock: "bottom";      // SFTP dock edge, shared across tabs
+    changed sftp-dock => { root.dock-layout-changed(); }
     // Split (local/remote) view state, remembered across restarts (#532).
     in-out property <bool> sftp-split-enabled: false;
     in-out property <string> sftp-last-local-dir;       // last local folder shown
@@ -1274,6 +1275,13 @@ export component AppWindow inherits Window {
     in property <[DividerGeomInfo]> dock-dividers;
     // Central content rect (the terminal) left over after every edge stack is
     // carved off; gaps are the taken thickness on each side.
+    // Set by Rust when the active SFTP panel shares the collapsed resource
+    // panel's edge column (#616): `sftp-merged` while either state applies,
+    // `sftp-merged-expanded` while the SFTP panel is open and drawing over
+    // that column (the resource strip is then gone and the SFTP toolbar offers
+    // the way back).
+    in-out property <bool> sftp-merged: false;
+    in-out property <bool> sftp-merged-expanded: false;
     in-out property <length> dock-central-x: 0px;
     in-out property <length> dock-central-y: 0px;
     in-out property <length> dock-central-w: 1200px;
@@ -1551,6 +1559,9 @@ export component AppWindow inherits Window {
     callback refresh-sidebar();
     changed active-tab-id => {
         root.refresh-sidebar();
+        // The newly active tab may carry its own SFTP panel / collapsed state,
+        // which decides whether it shares the resource strip (#616).
+        root.dock-layout-changed();
         // Closing the last session destroys the terminal's IME focus anchor
         // and nothing else re-claims focus — with no focused item, Slint
         // delivers keys nowhere, stranding the zen escape shortcut (and every
@@ -2037,6 +2048,11 @@ export component AppWindow inherits Window {
                 root.quick-panel-open && root.quick-panel-collapsed
                 && !dock-area.quick-merge-welcome && root.sidebar-collapsed
                 && root.quick-panel-dock == root.sidebar-dock;
+            // A folded SFTP panel docked on the same side as the collapsed
+            // resource panel rides in the same ToolStrip instead of opening a
+            // second 36px column inside the terminal (#616).
+            property <bool> sftp-in-strip:
+                root.sftp-merged && !root.sftp-merged-expanded;
             property <length> quick-outer-strip:
                 !root.hide-panels && root.quick-panel-open && root.quick-panel-collapsed
                     && !dock-area.quick-merge-welcome && !dock-area.quick-merge-sidebar
@@ -2109,7 +2125,8 @@ export component AppWindow inherits Window {
             // Collapsed resource panel → a ToolStrip icon bar at the same docked
             // edge (M5), anchored to the OUTER edge of dock-area so it lines up
             // with the 36px band the Rust dock engine reserves for it (#dock-stack).
-            if !root.hide-panels && root.sidebar-collapsed && !dock-area.combine-collapsed-tools && !dock-area.sidebar-strip-outside : ToolStrip {
+            if !root.hide-panels && root.sidebar-collapsed && !dock-area.combine-collapsed-tools && !dock-area.sidebar-strip-outside
+                && !(root.sftp-merged && root.sftp-merged-expanded) : ToolStrip {
                 x: root.sidebar-dock == "right"
                     ? parent.width - 36px - parent.quick-right
                     : parent.quick-left;
@@ -2123,8 +2140,10 @@ export component AppWindow inherits Window {
                     : 36px;
                 dock-edge: root.sidebar-dock;
                 glyph: "\u{E871}";   // dashboard — resource panel
-                show-second: dock-area.quick-merge-sidebar;
-                second-glyph: "\u{E3E7}";
+                show-second: dock-area.quick-merge-sidebar || dock-area.sftp-in-strip;
+                second-glyph: dock-area.quick-merge-sidebar ? "\u{E3E7}" : "\u{E2C7}";
+                show-third: dock-area.quick-merge-sidebar && dock-area.sftp-in-strip;
+                third-glyph: "\u{E2C7}";   // folder — SFTP
                 expand => {
                     root.sidebar-collapsed = false;
                     root.set-sidebar-collapsed(false);
@@ -2133,6 +2152,14 @@ export component AppWindow inherits Window {
                 expand-second => {
                     if (dock-area.quick-merge-sidebar) {
                         root.quick-panel-collapsed = false;
+                    } else if (dock-area.sftp-in-strip) {
+                        root.set-pane-sftp-collapsed(root.active-tab-id, false);
+                    }
+                    root.dock-layout-changed();
+                }
+                expand-third => {
+                    if (dock-area.quick-merge-sidebar && dock-area.sftp-in-strip) {
+                        root.set-pane-sftp-collapsed(root.active-tab-id, false);
                     }
                     root.dock-layout-changed();
                 }
@@ -2728,6 +2755,13 @@ export component AppWindow inherits Window {
                         sftp-panel-width: term.sftp-panel-width;
                         set-sftp-panel-width(v) => { root.set-pane-sftp-width(term.id, v); }
                         sftp-dock <=> root.sftp-dock;
+                        sftp-external-strip: root.sftp-merged && !root.sftp-merged-expanded;
+                        show-resource-expand: root.sftp-merged && root.sftp-merged-expanded;
+                        expand-resource() => {
+                            root.sidebar-collapsed = false;
+                            root.set-sidebar-collapsed(false);
+                            root.dock-layout-changed();
+                        }
                         sftp-collapsed: term.sftp-collapsed;
                         set-sftp-collapsed(v) => { root.set-pane-sftp-collapsed(term.id, v); }
                         sftp-saved-height: term.sftp-saved-height;

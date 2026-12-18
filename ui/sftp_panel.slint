@@ -1298,6 +1298,10 @@ export component SftpPanel inherits Rectangle {
     callback toggle-column(string);
     in property <[TunnelInfo]> tunnels: [];
     in property <bool> collapsed: false;   // when true only the toolbar shows
+    // Expanded in place of the collapsed resource panel (#616): draw the button
+    // that brings the resource panel back.
+    in property <bool> show-resource-expand: false;
+    callback expand-resource();
     in property <bool> show-tree: true;    // hide the directory tree when narrow (#dock)
     in property <bool> compact: false;     // side-docked + collapsed → render nothing but a clean strip (#dock)
     // Docked to a left/right edge (#616). A side dock is narrow, so the upload
@@ -1902,6 +1906,27 @@ export component SftpPanel inherits Rectangle {
                     width: 6px;
                     height: 22px;
                     background: transparent;
+                }
+
+                // The resource panel is folded away while the SFTP panel covers
+                // its column (#616); this brings it back.
+                if root.show-resource-expand : Rectangle {
+                    width: 24px;
+                    height: 22px;
+                    border-radius: Theme.radius-sm;
+                    background: res-exp-ta.has-hover ? Theme.bg-hover : transparent;
+                    res-exp-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.expand-resource(); }
+                    }
+                    Text {
+                        text: "\u{E871}";   // dashboard — resource panel
+                        font-family: "Material Icons";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
 
                 Rectangle {
