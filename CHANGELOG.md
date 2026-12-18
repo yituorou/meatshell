@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **SFTP 侧边停靠的工具栏更清爽，长地址也能看全了（#616）。** 左侧/右侧停靠时，返回上一级和上传不再都是「↑」，上传在侧边改为无蓝底的图标按钮（底侧样式不变）；刷新按钮从折叠菜单移到第一行；地址栏变窄后，光标移到末尾也能滚动看到完整路径。
+- **The side-docked SFTP toolbar is clearer and long paths scroll into view (#616).** When docked left or right, go-up and upload no longer both show "↑" — upload becomes an icon button without the filled background there (the bottom dock keeps its style); refresh moves from the overflow menu to the first row; and narrow path fields now scroll with the caret so the end of a long path is visible.
+
 - **明确 Windows 最低版本（#639）。** Windows 8.1 / Server 2012 R2 双击会提示「无法定位程序输入点 SystemParametersInfoForDpi」：该 API 是 Windows 10 1607 才引入的，GUI 依赖栈（winit / Slint）启动时就要用到，项目代码无法绕过。README 现已写明需要 Windows 10（1607）或更高（含 Server 2016+），MSI 安装器也会在安装前检测系统版本并给出说明，不再让用户装完才发现打不开。
 - **Windows minimum version is now stated (#639).** On Windows 8.1 / Server 2012 R2 the app fails at launch with "entry point not found: SystemParametersInfoForDpi" — that API arrived in Windows 10 1607 and the GUI stack (winit / Slint) imports it, so no project-level workaround exists. The README now states Windows 10 (1607)+ / Server 2016+, and the MSI installer checks the OS version up front instead of letting the install finish and the app fail to start.
 
