@@ -11,6 +11,9 @@ enum TerminalQuery {
     Status,
     CursorPosition { private: bool },
     PrimaryDeviceAttributes,
+    /// XTQMODKEYS `CSI ? 4 m`: the program asks for the modifyOtherKeys level,
+    /// answered with the XTMODKEYS form `CSI > 4 ; n m`.
+    ModifyOtherKeys,
 }
 
 /// Char indices where `q` (already ASCII-lowercased) starts in `line`,
@@ -37,8 +40,57 @@ fn terminal_query(sequence: &[u8]) -> Option<TerminalQuery> {
         b"\x1b[6n" => Some(TerminalQuery::CursorPosition { private: false }),
         b"\x1b[?6n" => Some(TerminalQuery::CursorPosition { private: true }),
         b"\x1b[c" | b"\x1b[0c" => Some(TerminalQuery::PrimaryDeviceAttributes),
+        b"\x1b[?4m" => Some(TerminalQuery::ModifyOtherKeys),
         _ => None,
     }
+}
+
+/// XTMODKEYS `CSI > 4 ; n m` (modifyOtherKeys): the level to store. `CSI > 4 m`
+/// and `CSI > 4 n` reset it to 0; other resources and malformed sequences
+/// return `None`.
+fn modify_other_keys_mode(sequence: &[u8]) -> Option<u8> {
+    let body = sequence.strip_prefix(b"\x1b[>")?;
+    let (&last, params) = body.split_last()?;
+    let mut parts = params.split(|&byte| byte == b';');
+    if parts.next()? != b"4" {
+        return None;
+    }
+    match last {
+        b'm' => match parts.next() {
+            None => Some(0),
+            Some(value) if !value.is_empty() && value.iter().all(|b| b.is_ascii_digit()) => {
+                let value = std::str::from_utf8(value).ok()?.parse::<u8>().ok()?;
+                Some(value.min(2))
+            }
+            _ => None,
+        },
+        b'n' => Some(0),
+        _ => None,
+    }
+}
+
+/// DECSET/DECRST ?1004 (focus reporting) carried by a completed CSI sequence.
+/// Handles combined mode lists (`CSI ? 1 ; 1004 h`) and ignores unrelated
+/// sequences. Returns the mode to store, or `None` when this CSI doesn't
+/// mention 1004.
+fn focus_reporting_mode(sequence: &[u8]) -> Option<bool> {
+    let body = sequence.strip_prefix(b"\x1b[?")?;
+    let (&last, params) = body.split_last()?;
+    let enable = match last {
+        b'h' => true,
+        b'l' => false,
+        _ => return None,
+    };
+    let mut mentioned = false;
+    for part in params.split(|&b| b == b';') {
+        if part.is_empty() || !part.iter().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if part == b"1004" {
+            mentioned = true;
+        }
+    }
+    mentioned.then_some(enable)
 }
 
 impl TermBuffer {
@@ -173,6 +225,7 @@ impl TermBuffer {
         self.raw = std::collections::VecDeque::new();
         self.charset = crate::terminal::CharsetTracker::default();
         self.mouse_tracked = false;
+        self.focus_reporting = false;
     }
 
     // ---- Absolute-coordinate selection helpers (#18 follow-up) -------------
@@ -679,6 +732,9 @@ impl TermBuffer {
                             // to US-ASCII, so a TUI that died in line-drawing
                             // mode can't leave the shell drawn as `q x l` (#543).
                             self.charset = crate::terminal::CharsetTracker::default();
+                            // RIS also turns every private mode off.
+                            self.focus_reporting = false;
+                            self.modify_other_keys = 0;
                         }
                         display.extend(self.csi_pending.drain(..));
                         if byte == 0x1b {
@@ -733,6 +789,12 @@ impl TermBuffer {
                 CsiState::Csi => {
                     self.csi_pending.push(byte);
                     if (0x40..=0x7e).contains(&byte) {
+                        if let Some(enabled) = focus_reporting_mode(&self.csi_pending) {
+                            self.focus_reporting = enabled;
+                        }
+                        if let Some(level) = modify_other_keys_mode(&self.csi_pending) {
+                            self.modify_other_keys = level;
+                        }
                         if let Some(kind) = terminal_query(&self.csi_pending) {
                             self.ingest_display_bytes(&display);
                             display.clear();
@@ -751,6 +813,11 @@ impl TermBuffer {
                                 // video option; do not claim unsupported features.
                                 TerminalQuery::PrimaryDeviceAttributes => {
                                     replies.extend_from_slice(b"\x1b[?1;2c")
+                                }
+                                TerminalQuery::ModifyOtherKeys => {
+                                    replies.extend_from_slice(
+                                        format!("\x1b[>4;{}m", self.modify_other_keys).as_bytes(),
+                                    );
                                 }
                             }
                         } else {
@@ -1265,5 +1332,61 @@ mod osc52_tests {
         // (#619). The confirmed prefix still earns the budget within five bytes.
         assert_eq!(osc_buffer_limit(b"\x1b]5"), OSC_MAX_BYTES);
         assert_eq!(osc_buffer_limit(b"\x1b]"), OSC_MAX_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod focus_reporting_tests {
+    use super::focus_reporting_mode;
+
+    #[test]
+    fn enable_and_disable_are_recognised() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004h"), Some(true));
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004l"), Some(false));
+    }
+
+    #[test]
+    fn combined_mode_lists_mentioning_1004_are_honoured() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1;1004h"), Some(true));
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004;1002;1006l"), Some(false));
+    }
+
+    #[test]
+    fn other_modes_and_junk_are_ignored() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1002h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1049l"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004;h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[1004h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004"), None);
+    }
+}
+
+#[cfg(test)]
+mod modify_other_keys_tests {
+    use super::{modify_other_keys_mode, terminal_query, TerminalQuery};
+
+    #[test]
+    fn set_and_reset_are_recognised() {
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;2m"), Some(2));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;1m"), Some(1));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;0m"), Some(0));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4m"), Some(0));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4n"), Some(0));
+    }
+
+    #[test]
+    fn other_resources_and_junk_are_ignored() {
+        assert_eq!(modify_other_keys_mode(b"\x1b[>1;2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;x m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[4;2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;2"), None);
+    }
+
+    #[test]
+    fn the_query_is_recognised() {
+        assert_eq!(terminal_query(b"\x1b[?4m"), Some(TerminalQuery::ModifyOtherKeys));
+        assert_eq!(terminal_query(b"\x1b[?4h"), None);
     }
 }
