@@ -31,6 +31,18 @@
             InstallScope="perMachine"
             SummaryCodepage="1252"/>
 
+        <!--
+          The GUI stack (winit/Slint) imports SystemParametersInfoForDpi, which
+          arrived with Windows 10 1607; on Windows 8.1 / Server 2012 R2 the
+          binary only fails at launch with "entry point not found" (#639).
+          VersionNT 1000 = Windows 10/11 and Server 2016+; 8.1 / 2012 R2 report
+          603. `Installed` keeps repair and uninstall working on a machine that
+          no longer qualifies.
+        -->
+        <Condition Message="meatshell needs Windows 10 (1607) or newer. Windows 8.1 and Windows Server 2012 R2 are not supported: the GUI needs the SystemParametersInfoForDpi API introduced in Windows 10 1607.">
+            Installed OR (VersionNT64 &gt;= 1000)
+        </Condition>
+
         <!-- Replace an older install in place instead of erroring out. -->
         <MajorUpgrade
             Schedule="afterInstallInitialize"

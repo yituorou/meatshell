@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **明确 Windows 最低版本（#639）。** Windows 8.1 / Server 2012 R2 双击会提示「无法定位程序输入点 SystemParametersInfoForDpi」：该 API 是 Windows 10 1607 才引入的，GUI 依赖栈（winit / Slint）启动时就要用到，项目代码无法绕过。README 现已写明需要 Windows 10（1607）或更高（含 Server 2016+），MSI 安装器也会在安装前检测系统版本并给出说明，不再让用户装完才发现打不开。
+- **Windows minimum version is now stated (#639).** On Windows 8.1 / Server 2012 R2 the app fails at launch with "entry point not found: SystemParametersInfoForDpi" — that API arrived in Windows 10 1607 and the GUI stack (winit / Slint) imports it, so no project-level workaround exists. The README now states Windows 10 (1607)+ / Server 2016+, and the MSI installer checks the OS version up front instead of letting the install finish and the app fail to start.
+
 
 - **所有外观皮肤都能换背景了。** 之前 signal / aurora / chrome 三套皮肤会用不透明底色盖住壁纸，只有经典皮肤能看到自定义背景。现在选了壁纸时三套皮肤都让出底色、保留各自的装饰（信号条、极光光斑、液态 chrome 高光），壁纸在全部皮肤下都可见；不选壁纸时皮肤外观与原来一致。
 - **Every appearance skin supports a wallpaper.** signal, aurora and chrome used to paint an opaque base over the wallpaper, so only the classic skin showed a chosen background. With a wallpaper active the three skins now drop their base fill and keep their decoration (signal strip, aurora blobs, liquid-chrome sheen), so the wallpaper shows in all of them; without one the skins look exactly as before.
