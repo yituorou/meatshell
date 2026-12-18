@@ -615,6 +615,28 @@ pub(super) fn wire(ctx: &WinCtx) {
         });
     }
     {
+        // Settings › Wallpaper & theme › Light / dark (#646). "system" asks the
+        // OS now and keeps following it (see the watcher in sidebar.rs).
+        let weak = window.as_weak();
+        let store = store.clone();
+        let registry = registry.clone();
+        let bufs = bufs.clone();
+        let (proc, sys, editor) = detached.clone();
+        window.on_set_theme_pref(move |pref: SharedString| {
+            let pref = pref.to_string();
+            let Some(w) = weak.upgrade() else { return };
+            {
+                let mut s = store.borrow_mut();
+                s.set_theme_pref(pref.clone());
+                let _ = s.save();
+            }
+            w.set_theme_pref(pref.as_str().into());
+            apply_dark_mode(&w, &bufs, theme_pref_is_dark(&store.borrow()));
+            sync_detached(&w, &proc, &sys, &editor);
+            registry.broadcast_config_changed();
+        });
+    }
+    {
         let weak = window.as_weak();
         let store = store.clone();
         let registry = registry.clone();

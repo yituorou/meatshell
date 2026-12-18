@@ -61,6 +61,31 @@ pub(super) async fn verify_tail(file: &mut File, offset: u64, remote: &[u8]) -> 
     Ok(0)
 }
 
+/// Block until nothing holds the file's lock any more.
+///
+/// A tokio file handle closes on the blocking pool when it is dropped, so an
+/// advisory lock can outlive the call that took it by a moment — a re-open
+/// straight afterwards was refused with "lock partial download", which only
+/// showed up when the whole suite was running and the pool was busy. The
+/// probe is a plain `std` file on purpose: dropping that closes the handle
+/// (and releases the lock) before this returns.
+#[cfg(test)]
+pub(super) fn wait_until_unlocked(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(probe) = std::fs::File::open(path) {
+            if probe.try_lock().is_ok() {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the partial download stayed locked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +123,7 @@ mod tests {
         assert_eq!(fs::read(&dest).await?, b"old");
         fs::rename(&part, &dest).await?;
         drop(file);
+        wait_until_unlocked(&dest);
         assert_eq!(fs::read(&dest).await?, b"abcdef");
         let (mut file, done) = open(&dest, 6).await?;
         assert_eq!(done, 6);

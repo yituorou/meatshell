@@ -797,6 +797,10 @@ component WallpaperSwatch inherits Rectangle {
 export component InterfacePanel inherits Rectangle {
     in property <bool> lang-en;
     in property <bool> is-windows;
+    // Light / dark preference (#646): "system" follows the OS appearance,
+    // "light" / "dark" pin one.
+    in-out property <string> theme-pref: "system";
+    callback set-theme-pref(string);
     in-out property <string> renderer-mode: "software";
     in property <[string]> term-fonts;
     in property <string> term-font-family;
@@ -1846,6 +1850,34 @@ export component InterfacePanel inherits Rectangle {
                 padding-bottom: 40px;
                 spacing: 0;
                 alignment: start;
+
+                SectionHeader { text: root.lang-en ? "APPEARANCE" : "外观"; height: 24px; }
+                SettingRow {
+                    label: root.lang-en ? "Light / dark" : "深浅模式";
+                    desc: root.lang-en
+                        ? "Follow the system appearance, or pin light / dark."
+                        : "跟随系统外观，或固定浅色 / 深色。";
+                    HorizontalLayout {
+                        width: 300px;
+                        spacing: 6px;
+                        AuthChoice {
+                            label: root.lang-en ? "System" : "跟随系统";
+                            selected: root.theme-pref == "system";
+                            clicked => { root.set-theme-pref("system"); }
+                        }
+                        AuthChoice {
+                            label: root.lang-en ? "Light" : "浅色";
+                            selected: root.theme-pref == "light";
+                            clicked => { root.set-theme-pref("light"); }
+                        }
+                        AuthChoice {
+                            label: root.lang-en ? "Dark" : "深色";
+                            selected: root.theme-pref == "dark";
+                            clicked => { root.set-theme-pref("dark"); }
+                        }
+                    }
+                }
+                Rectangle { height: 16px; }
 
                 SectionHeader { text: root.lang-en ? "COLOR THEME" : "配色主题"; height: 24px; }
                 SettingRow {

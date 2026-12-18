@@ -25,6 +25,19 @@ fn command_bar_preserves_multiline_heredoc() {
 }
 
 #[test]
+fn command_bar_adapts_to_bracketed_paste() {
+    let command = "cat <<'EOF'\nHEREDOC\nEOF";
+    let (history, bytes) = encode_command_bar_input_for(command, true);
+    assert_eq!(history.as_deref(), Some(command));
+    assert_eq!(bytes, b"\x1b[200~cat <<'EOF'\rHEREDOC\rEOF\x1b[201~\r");
+    // Sessions without the mode keep the plain form.
+    let (_, plain) = encode_command_bar_input_for(command, false);
+    assert_eq!(plain, encode_command_bar_input(command).1);
+    // An empty submission is still just Enter.
+    assert_eq!(encode_command_bar_input_for("  ", true).1, b"\n");
+}
+
+#[test]
 fn empty_command_bar_submission_sends_enter_without_history() {
     for input in ["", "   ", "\t"] {
         let (history, bytes) = encode_command_bar_input(input);

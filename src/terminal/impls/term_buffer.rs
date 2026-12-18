@@ -11,6 +11,9 @@ enum TerminalQuery {
     Status,
     CursorPosition { private: bool },
     PrimaryDeviceAttributes,
+    /// XTQMODKEYS `CSI ? 4 m`: the program asks for the modifyOtherKeys level,
+    /// answered with the XTMODKEYS form `CSI > 4 ; n m`.
+    ModifyOtherKeys,
 }
 
 /// Char indices where `q` (already ASCII-lowercased) starts in `line`,
@@ -37,8 +40,57 @@ fn terminal_query(sequence: &[u8]) -> Option<TerminalQuery> {
         b"\x1b[6n" => Some(TerminalQuery::CursorPosition { private: false }),
         b"\x1b[?6n" => Some(TerminalQuery::CursorPosition { private: true }),
         b"\x1b[c" | b"\x1b[0c" => Some(TerminalQuery::PrimaryDeviceAttributes),
+        b"\x1b[?4m" => Some(TerminalQuery::ModifyOtherKeys),
         _ => None,
     }
+}
+
+/// XTMODKEYS `CSI > 4 ; n m` (modifyOtherKeys): the level to store. `CSI > 4 m`
+/// and `CSI > 4 n` reset it to 0; other resources and malformed sequences
+/// return `None`.
+fn modify_other_keys_mode(sequence: &[u8]) -> Option<u8> {
+    let body = sequence.strip_prefix(b"\x1b[>")?;
+    let (&last, params) = body.split_last()?;
+    let mut parts = params.split(|&byte| byte == b';');
+    if parts.next()? != b"4" {
+        return None;
+    }
+    match last {
+        b'm' => match parts.next() {
+            None => Some(0),
+            Some(value) if !value.is_empty() && value.iter().all(|b| b.is_ascii_digit()) => {
+                let value = std::str::from_utf8(value).ok()?.parse::<u8>().ok()?;
+                Some(value.min(2))
+            }
+            _ => None,
+        },
+        b'n' => Some(0),
+        _ => None,
+    }
+}
+
+/// DECSET/DECRST ?1004 (focus reporting) carried by a completed CSI sequence.
+/// Handles combined mode lists (`CSI ? 1 ; 1004 h`) and ignores unrelated
+/// sequences. Returns the mode to store, or `None` when this CSI doesn't
+/// mention 1004.
+fn focus_reporting_mode(sequence: &[u8]) -> Option<bool> {
+    let body = sequence.strip_prefix(b"\x1b[?")?;
+    let (&last, params) = body.split_last()?;
+    let enable = match last {
+        b'h' => true,
+        b'l' => false,
+        _ => return None,
+    };
+    let mut mentioned = false;
+    for part in params.split(|&b| b == b';') {
+        if part.is_empty() || !part.iter().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if part == b"1004" {
+            mentioned = true;
+        }
+    }
+    mentioned.then_some(enable)
 }
 
 impl TermBuffer {
@@ -173,6 +225,7 @@ impl TermBuffer {
         self.raw = std::collections::VecDeque::new();
         self.charset = crate::terminal::CharsetTracker::default();
         self.mouse_tracked = false;
+        self.focus_reporting = false;
     }
 
     // ---- Absolute-coordinate selection helpers (#18 follow-up) -------------
@@ -679,6 +732,9 @@ impl TermBuffer {
                             // to US-ASCII, so a TUI that died in line-drawing
                             // mode can't leave the shell drawn as `q x l` (#543).
                             self.charset = crate::terminal::CharsetTracker::default();
+                            // RIS also turns every private mode off.
+                            self.focus_reporting = false;
+                            self.modify_other_keys = 0;
                         }
                         display.extend(self.csi_pending.drain(..));
                         if byte == 0x1b {
@@ -733,6 +789,12 @@ impl TermBuffer {
                 CsiState::Csi => {
                     self.csi_pending.push(byte);
                     if (0x40..=0x7e).contains(&byte) {
+                        if let Some(enabled) = focus_reporting_mode(&self.csi_pending) {
+                            self.focus_reporting = enabled;
+                        }
+                        if let Some(level) = modify_other_keys_mode(&self.csi_pending) {
+                            self.modify_other_keys = level;
+                        }
                         if let Some(kind) = terminal_query(&self.csi_pending) {
                             self.ingest_display_bytes(&display);
                             display.clear();
@@ -751,6 +813,11 @@ impl TermBuffer {
                                 // video option; do not claim unsupported features.
                                 TerminalQuery::PrimaryDeviceAttributes => {
                                     replies.extend_from_slice(b"\x1b[?1;2c")
+                                }
+                                TerminalQuery::ModifyOtherKeys => {
+                                    replies.extend_from_slice(
+                                        format!("\x1b[>4;{}m", self.modify_other_keys).as_bytes(),
+                                    );
                                 }
                             }
                         } else {
@@ -779,6 +846,12 @@ impl TermBuffer {
         replies
     }
 
+    /// Process locally generated terminal state without logging it as remote output
+    /// or running remote stream preprocessing (`csi_state`, charset, JSON formatting).
+    pub(crate) fn ingest_local(&mut self, input: &[u8]) {
+        self.ingest_display_bytes(input);
+    }
+
     fn ingest_display_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -790,44 +863,38 @@ impl TermBuffer {
         // a raw replay stream for resize reflow. Drop both sides of that history,
         // including when the CSI sequence was split across SSH reads (#319).
         //
-        // Only the new bytes (plus the last 3 retained ones, for a split
-        // sequence) can contain a new erase sequence. Scanning the whole retained
-        // stream instead cost a 2 MiB memmove + scan per chunk, which
-        // dominated ingest during log floods.
-        let carry = self.raw.len().min(3);
+        // Only the new bytes (plus a short tail from `self.raw`, for a sequence
+        // split across SSH reads) can contain a new erase or alt-screen toggle.
+        // Scanning the whole retained stream instead cost a 2 MiB memmove + scan
+        // per chunk, which dominated ingest during log floods.
+        let carry = self.raw.len().min(15);
         let window_start = self.raw.len() - carry;
+        let start_alt = self.parser.screen().alternate_screen();
         let erase_saved_through = {
             let mut probe = Vec::with_capacity(carry + bytes.len());
             probe.extend(self.raw.range(window_start..).copied());
             probe.extend_from_slice(bytes);
-            probe
-                .windows(4)
-                .rposition(|window| window == b"\x1b[3J" || window == b"\x1b[2J")
-                .map(|position| window_start + position + 4)
+            last_normal_screen_erase(&probe, carry, start_alt).map(|end| window_start + end)
         };
         // Retain the (post-rewrite) stream, capped, so a resize can replay it at
         // the new width and reflow already-printed output (#169).
         self.raw.extend(bytes.iter().copied());
-        // The replay stream follows the same alternate-screen rule as the wipe
-        // below: frames an alt-screen program repaints with `CSI 2J` must not
-        // trim the replay bytes of the normal screen, or a resize after leaving
-        // tmux/vim could not rebuild the pre-tmux output that `history` still
-        // holds.
-        if !self.parser.screen().alternate_screen() {
-            if let Some(end) = erase_saved_through {
-                self.raw.drain(..end);
-            }
+        // Only erases that occurred on the normal screen trim the replay stream:
+        // entering (`?1049h ... CSI 2J`), repainting, or leaving (`CSI 2J ... ?1049l`)
+        // an alt-screen program like Vim/tmux must preserve both `raw` and `history`.
+        if let Some(end) = erase_saved_through {
+            self.raw.drain(..end);
         }
         self.cap_raw();
         self.feed_batched(bytes);
-        // The wipe runs after feeding: an alt-screen switch (`?1049h`) precedes
-        // the erase inside the same chunk, and tmux/vim keep repainting their alt
-        // screen with `CSI 2J` every frame — those frames must not drop the
-        // normal screen's scrollback. Landing on the normal screen after the
-        // feed is exactly the `clear` / Ctrl+L case, where wheeling up used to
-        // show the pre-clear output again. (A plain disconnect has no erase and
-        // keeps its history — see `release_history_keep_screen`, #451.)
-        if erase_saved_through.is_some() && !self.parser.screen().alternate_screen() {
+        // Only clear MeatShell's scrollback history when an erase actually ran
+        // on the normal screen (`clear` / Ctrl+L). When Vim exits it often emits
+        // `CSI 2J` (clearing its own alt screen) followed by `CSI ?1049l` in the
+        // same read; checking only the post-feed `alternate_screen()` state used
+        // to misclassify that teardown as a normal-screen clear and wipe the
+        // pre-Vim scrollback. (A plain disconnect has no erase and keeps its
+        // history — see `release_history_keep_screen`, #451.)
+        if erase_saved_through.is_some() {
             // Erasing the scrollback is evicting every history row at once:
             // move the selection with the live screen instead of dropping it.
             // Ink-based CLIs (Grok CLI, Gemini CLI…) send `CSI 2J CSI 3J CSI H`
@@ -1119,6 +1186,67 @@ impl TermBuffer {
 }
 
 // ---------------------------------------------------------------------------
+// Normal-screen erase detection (alt-screen aware)
+// ---------------------------------------------------------------------------
+
+/// Find the end offset (within `probe`) of the last `CSI 2J` or `CSI 3J`
+/// sequence that executed on the normal screen.
+///
+/// Tracks DEC private alt-screen toggles (`?47`, `?1047`, `?1049`, including
+/// combined parameter lists like `?1049;2004l`) so erases sent while entering,
+/// repainting, or exiting an alt-screen program (e.g. Vim sending `CSI 2J`
+/// followed by `CSI ?1049l` in the same chunk) never wipe normal-screen
+/// scrollback or its resize-reflow replay stream.
+///
+/// `carry` is the prefix length copied from `self.raw` to catch sequences split
+/// across reads; `start_alt` is the parser's alt-screen state immediately after
+/// `probe[..carry]`, so only sequences completing past `carry` are evaluated.
+fn last_normal_screen_erase(probe: &[u8], carry: usize, start_alt: bool) -> Option<usize> {
+    let mut in_alt = start_alt;
+    let mut last_erase = None;
+    let mut i = 0;
+    while i < probe.len() {
+        if probe[i] != 0x1b || i + 1 >= probe.len() || probe[i + 1] != b'[' {
+            i += 1;
+            continue;
+        }
+        if i + 4 <= probe.len()
+            && (probe[i + 2] == b'2' || probe[i + 2] == b'3')
+            && probe[i + 3] == b'J'
+        {
+            let end = i + 4;
+            if end > carry && !in_alt {
+                last_erase = Some(end);
+            }
+            i = end;
+            continue;
+        }
+        if i + 2 < probe.len() && probe[i + 2] == b'?' {
+            let mut j = i + 3;
+            while j < probe.len() && (probe[j].is_ascii_digit() || probe[j] == b';') {
+                j += 1;
+            }
+            if j < probe.len() && (probe[j] == b'h' || probe[j] == b'l') {
+                let end = j + 1;
+                if end > carry {
+                    let params = &probe[i + 3..j];
+                    let toggles_alt = params
+                        .split(|&b| b == b';')
+                        .any(|p| p == b"47" || p == b"1047" || p == b"1049");
+                    if toggles_alt {
+                        in_alt = probe[j] == b'h';
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    last_erase
+}
+
+// ---------------------------------------------------------------------------
 // OSC 52: remote programs setting the local clipboard (#605)
 // ---------------------------------------------------------------------------
 // `ESC ] 52 ; <selection> ; <base64> (BEL | ESC \\)` is how tmux copy-mode,
@@ -1204,5 +1332,61 @@ mod osc52_tests {
         // (#619). The confirmed prefix still earns the budget within five bytes.
         assert_eq!(osc_buffer_limit(b"\x1b]5"), OSC_MAX_BYTES);
         assert_eq!(osc_buffer_limit(b"\x1b]"), OSC_MAX_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod focus_reporting_tests {
+    use super::focus_reporting_mode;
+
+    #[test]
+    fn enable_and_disable_are_recognised() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004h"), Some(true));
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004l"), Some(false));
+    }
+
+    #[test]
+    fn combined_mode_lists_mentioning_1004_are_honoured() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1;1004h"), Some(true));
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004;1002;1006l"), Some(false));
+    }
+
+    #[test]
+    fn other_modes_and_junk_are_ignored() {
+        assert_eq!(focus_reporting_mode(b"\x1b[?1002h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1049l"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004;h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[1004h"), None);
+        assert_eq!(focus_reporting_mode(b"\x1b[?1004"), None);
+    }
+}
+
+#[cfg(test)]
+mod modify_other_keys_tests {
+    use super::{modify_other_keys_mode, terminal_query, TerminalQuery};
+
+    #[test]
+    fn set_and_reset_are_recognised() {
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;2m"), Some(2));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;1m"), Some(1));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;0m"), Some(0));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4m"), Some(0));
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4n"), Some(0));
+    }
+
+    #[test]
+    fn other_resources_and_junk_are_ignored() {
+        assert_eq!(modify_other_keys_mode(b"\x1b[>1;2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;x m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[4;2m"), None);
+        assert_eq!(modify_other_keys_mode(b"\x1b[>4;2"), None);
+    }
+
+    #[test]
+    fn the_query_is_recognised() {
+        assert_eq!(terminal_query(b"\x1b[?4m"), Some(TerminalQuery::ModifyOtherKeys));
+        assert_eq!(terminal_query(b"\x1b[?4h"), None);
     }
 }

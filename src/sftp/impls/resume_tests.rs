@@ -97,6 +97,8 @@ async fn failed_block_never_leaves_a_hole_on_retry() -> Result<()> {
             assert!(result.is_err());
             assert_eq!(fs::read(&dest).await?, b"original");
             assert_eq!(fs::read(&part).await?, &content[..failure as usize]);
+            // The retry has to wait for that handle like a user would.
+            super::super::partial::wait_until_unlocked(&part);
         } else {
             assert!(result?);
             assert!(

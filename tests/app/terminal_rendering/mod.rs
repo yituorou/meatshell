@@ -33,6 +33,9 @@ fn make_buf(
         sel_focus: None,
         sel_ranges: Vec::new(),
         mouse_tracked: false,
+        focus_reporting: false,
+        modify_other_keys: 0,
+        key_caps: crate::terminal::xterm_key_caps(),
         history: history.iter().map(|s| hist_line(s).into()).collect(),
         prev: Vec::new(),
         view_offset,
@@ -713,6 +716,53 @@ fn alt_screen_erases_do_not_wipe_normal_scrollback() {
 }
 
 #[test]
+fn vim_exit_clearing_alt_screen_before_leaving_keeps_normal_scrollback() {
+    // Vim commonly sends `CSI 2J` (clearing its own alt screen) followed by
+    // `CSI ?1049l` (returning to the normal screen) in the same read.
+    // Neither entering nor exiting may drop the normal screen's scrollback or
+    // its resize-reflow replay bytes.
+    let mut buf = make_buf(4, 30, &["old 1", "old 2"], &["live"], 0);
+    let _ = buf.ingest(b"\r\nprime\r\n");
+    let hist_len = buf.history.len();
+
+    let _ = buf.ingest(b"\x1b[?1049h\x1b[H\x1b[2Jvim content");
+    assert!(buf.parser.screen().alternate_screen());
+    assert_eq!(buf.history.len(), hist_len);
+    let raw_after_enter: String =
+        String::from_utf8_lossy(&buf.raw.iter().copied().collect::<Vec<_>>()).into();
+    assert!(
+        raw_after_enter.contains("prime"),
+        "entering alt screen with CSI 2J must not drain normal-screen replay bytes"
+    );
+
+    let _ = buf.ingest(b"\x1b[H\x1b[2J\x1b[?1049l$ ");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert_eq!(
+        buf.history.len(),
+        hist_len,
+        "leaving alt screen after an alt-screen CSI 2J must keep pre-vim scrollback"
+    );
+    let raw_after_exit: String =
+        String::from_utf8_lossy(&buf.raw.iter().copied().collect::<Vec<_>>()).into();
+    assert!(
+        raw_after_exit.contains("prime"),
+        "leaving alt screen must keep normal-screen replay bytes for resize reflow"
+    );
+
+    // Entering, clearing, and leaving all in a single chunk must also preserve
+    // normal-screen scrollback.
+    let _ = buf.ingest(b"\x1b[?1049h\x1b[2Jquick view\x1b[?1049l");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert_eq!(buf.history.len(), hist_len);
+
+    // A genuine normal-screen clear after leaving alt screen still clears it.
+    let _ = buf.ingest(b"\x1b[?1049hvim again");
+    let _ = buf.ingest(b"\x1b[?1049l\x1b[H\x1b[2Jfresh");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(buf.history.is_empty());
+}
+
+#[test]
 fn osc52_copy_reaches_the_clipboard_slot_without_touching_the_screen() {
     // #605: tmux copy-mode / Claude Code / Codex copy over SSH with OSC 52,
     // often split across reads.
@@ -731,4 +781,134 @@ fn osc52_copy_reaches_the_clipboard_slot_without_touching_the_screen() {
     let replies = buffer.ingest(b"\x1b]52;c;?\x1b\\");
     assert!(replies.is_empty());
     assert_eq!(buffer.osc52_clipboard, None);
+}
+
+#[test]
+fn ingest_local_exits_alt_screen_without_logging_or_tripping_pending_osc() {
+    let dir = std::env::temp_dir().join(format!("ms-ingest-local-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("reconnect.log");
+    let mut buf = make_buf(4, 30, &[], &[], 0);
+    buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "prod".into(),
+        target: "root@10.0.0.1:22".into(),
+        mode: crate::config::SessionLogMode::Default,
+    });
+    buf.start_session_log_at(&path).unwrap();
+
+    let _ = buf.ingest(b"host$ vim\r\n");
+    let _ = buf.ingest(b"\x1b[?1049h");
+    // `TranscriptLines` is in `Normal` state here, so any accidental
+    // `session_log.write_output` inside `ingest_local` would emit this line.
+    buf.ingest_local(b"LOCAL_NOTICE\r\n");
+
+    // Simulate a disconnect on the alternate screen while an unterminated OSC
+    // sequence is still buffered in `csi_pending`.
+    let _ = buf.ingest(b"\x1b[H\x1b[2Jvim buffer\x1b]0;unterminated-title");
+    assert!(buf.parser.screen().alternate_screen());
+    assert!(buf.csi_state == CsiState::Osc);
+
+    // Local reconnect cleanup must bypass `csi_state` and `session_log`,
+    // restore the normal screen, and record `?1049l` in `raw` so later reflows
+    // stay on the normal screen too.
+    buf.ingest_local(b"\x1b[?1049l");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(
+        buf.parser.screen().contents().contains("host$ vim"),
+        "normal screen must be restored: {:?}",
+        buf.parser.screen().contents()
+    );
+
+    buf.reflow(4, 24);
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(
+        buf.parser.screen().contents().contains("host$ vim"),
+        "reflow replay must also exit alt screen: {:?}",
+        buf.parser.screen().contents()
+    );
+
+    assert_eq!(buf.stop_session_log().as_deref(), Some(path.as_path()));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("host$ vim"), "{text}");
+    assert!(!text.contains("LOCAL_NOTICE"), "{text}");
+    assert!(!text.contains("1049"), "{text}");
+}
+
+#[test]
+fn local_terminal_notices_stay_out_of_session_log_and_preserve_open_prompt() {
+    let dir = std::env::temp_dir().join(format!("ms-local-notice-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("picked.log");
+    let mut buf = make_buf(6, 60, &[], &["Router> "], 0);
+    buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "core switch".into(),
+        target: "serial COM3 @9600".into(),
+        mode: crate::config::SessionLogMode::Default,
+    });
+    buf.start_session_log_at(&path).unwrap();
+
+    // Starting a log from the tab menu prints a local `[session log]` banner:
+    // it must appear on screen without polluting the new log or breaking the
+    // open `Router> ` prompt seeded by `write_screen_snapshot`.
+    tab_session_log::notice(&mut buf, "32", "[session log] recording to picked.log");
+    assert!(buf
+        .parser
+        .screen()
+        .contents()
+        .contains("[session log] recording to picked.log"));
+
+    let _ = buf.ingest(b"show version\r\nVersion 1.0\r\n");
+
+    let bufs = TermBuffers::default();
+    bufs.lock()
+        .unwrap()
+        .insert("tab".into(), Arc::new(Mutex::new(buf)));
+
+    ingest_local_terminal_output(
+        &bufs,
+        "tab",
+        b"\r\n[meatshell] Cannot open foo.bin: binary file\r\n",
+    );
+
+    // Even if the stream disconnected mid-OSC, a local disconnect hint must
+    // still render on screen instead of being swallowed into `csi_pending`.
+    with_term_buf(&bufs, "tab", |b| {
+        let _ = b.ingest(b"\x1b]0;half-title");
+        assert!(b.csi_state == CsiState::Osc);
+    });
+    ingest_local_terminal_output(&bufs, "tab", b"\r\n\x1b[31mDisconnected\x1b[0m\r\n");
+
+    let closed = with_term_buf(&bufs, "tab", |b| {
+        assert!(
+            b.parser.screen().contents().contains("Disconnected"),
+            "disconnect notice must survive pending OSC: {:?}",
+            b.parser.screen().contents()
+        );
+        b.stop_session_log()
+    })
+    .unwrap();
+    assert_eq!(closed.as_deref(), Some(path.as_path()));
+
+    // `apply_session_log_to_buffer` failure notice also uses `ingest_local`
+    // (`&path` is an existing regular file, so using it as the log directory fails).
+    let mut err_buf = make_buf(4, 200, &[], &[], 0);
+    err_buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "bad".into(),
+        target: "local".into(),
+        mode: crate::config::SessionLogMode::On,
+    });
+    let _ = err_buf.ingest(b"\x1b]0;half-title");
+    apply_session_log_to_buffer(&mut err_buf, true, &path);
+    let err_screen = err_buf.parser.screen().contents();
+    assert!(
+        err_screen.contains("[会话日志]") || err_screen.contains("[session log]"),
+        "log-creation failure notice must render despite pending OSC: {err_screen:?}"
+    );
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("Router> show version"), "{text}");
+    assert!(text.contains("Version 1.0"), "{text}");
+    assert!(!text.contains("[session log] recording"), "{text}");
+    assert!(!text.contains("Cannot open foo.bin"), "{text}");
+    assert!(!text.contains("Disconnected"), "{text}");
 }

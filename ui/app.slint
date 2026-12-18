@@ -783,6 +783,14 @@ export component AppWindow inherits Window {
     // Two-way binding to Theme.dark — Rust reads/writes this property and
     // Slint propagates it to every widget that references Theme colours.
     in-out property <bool> dark-mode <=> Theme.dark;
+    // Light/dark preference (#646): "system" follows the OS appearance,
+    // "light" / "dark" pin one. Persisted by Rust; the sidebar toggle writes
+    // light/dark here so the settings choice stays in step.
+    in-out property <string> theme-pref: "system";
+    callback set-theme-pref(string);
+    // Internal (#646): the OS appearance changed while the preference is
+    // "system", so Rust applies it without going through the settings page.
+    callback apply-system-theme(bool /* dark */);
     // Keep Slint's std-widgets (LineEdit / Button / ComboBox in the dialogs) in
     // step with our theme — otherwise in light mode they keep the platform/dark
     // palette and their text/borders blend into the light dialog background.
@@ -1694,6 +1702,8 @@ export component AppWindow inherits Window {
     callback terminal-scroll-to(string /* tab-id */, int /* offset */); // scrollbar drag (#103)
     // Mouse event forwarded to a mouse-tracking TUI app (#terminal-mouse).
     callback terminal-mouse(string /* tab-id */, int /* kind */, int /* button */, int /* row */, int /* col */) -> bool;
+    // Terminal gained/lost focus, for DECSET ?1004 focus reporting.
+    callback terminal-focus(string /* tab-id */, bool /* focused */);
     // Drag-selection lifecycle (grid row/col coordinates).
     callback term-select-start(string /* tab-id */, int /* row */, int /* col */, bool /* ctrl */, bool /* shift */);
     callback term-select-update(string /* tab-id */, int /* row */, int /* col */);
@@ -2969,6 +2979,7 @@ export component AppWindow inherits Window {
                         terminal-wheel(d, c, r) => { root.terminal-wheel(term.id, d, c, r); }
                         terminal-scroll-to(o) => { root.terminal-scroll-to(term.id, o); }
                         terminal-mouse(kind, btn, r, c) => { root.terminal-mouse(term.id, kind, btn, r, c); }
+                        terminal-focus(f) => { root.terminal-focus(term.id, f); }
                         select-start(r, c, ctrl, shift) => { root.term-select-start(term.id, r, c, ctrl, shift); }
                         select-update(r, c) => { root.term-select-update(term.id, r, c); }
                         select-end() => { root.term-select-end(term.id); }
@@ -5916,6 +5927,8 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     lang-en: root.lang-en;
                     is-windows: root.is-windows;
+                    theme-pref: root.theme-pref;
+                    set-theme-pref(v) => { root.set-theme-pref(v); }
                     renderer-mode <=> root.renderer-mode;
                     term-fonts: root.term-fonts;
                     term-font-family: root.term-font-family;
