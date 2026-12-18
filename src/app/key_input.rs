@@ -479,7 +479,7 @@ pub(super) fn wire_key_input(
                             let is_alt = b.parser.screen().alternate_screen();
 
                             if is_alt {
-                                b.ingest("\x1b[?1049l".to_string().as_bytes());
+                                b.ingest_local(b"\x1b[?1049l");
                             }
 
                             let (rows, cols) = b.parser.screen().dims();

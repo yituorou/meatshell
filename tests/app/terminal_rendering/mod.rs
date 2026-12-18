@@ -779,3 +779,133 @@ fn osc52_copy_reaches_the_clipboard_slot_without_touching_the_screen() {
     assert!(replies.is_empty());
     assert_eq!(buffer.osc52_clipboard, None);
 }
+
+#[test]
+fn ingest_local_exits_alt_screen_without_logging_or_tripping_pending_osc() {
+    let dir = std::env::temp_dir().join(format!("ms-ingest-local-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("reconnect.log");
+    let mut buf = make_buf(4, 30, &[], &[], 0);
+    buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "prod".into(),
+        target: "root@10.0.0.1:22".into(),
+        mode: crate::config::SessionLogMode::Default,
+    });
+    buf.start_session_log_at(&path).unwrap();
+
+    let _ = buf.ingest(b"host$ vim\r\n");
+    let _ = buf.ingest(b"\x1b[?1049h");
+    // `TranscriptLines` is in `Normal` state here, so any accidental
+    // `session_log.write_output` inside `ingest_local` would emit this line.
+    buf.ingest_local(b"LOCAL_NOTICE\r\n");
+
+    // Simulate a disconnect on the alternate screen while an unterminated OSC
+    // sequence is still buffered in `csi_pending`.
+    let _ = buf.ingest(b"\x1b[H\x1b[2Jvim buffer\x1b]0;unterminated-title");
+    assert!(buf.parser.screen().alternate_screen());
+    assert!(buf.csi_state == CsiState::Osc);
+
+    // Local reconnect cleanup must bypass `csi_state` and `session_log`,
+    // restore the normal screen, and record `?1049l` in `raw` so later reflows
+    // stay on the normal screen too.
+    buf.ingest_local(b"\x1b[?1049l");
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(
+        buf.parser.screen().contents().contains("host$ vim"),
+        "normal screen must be restored: {:?}",
+        buf.parser.screen().contents()
+    );
+
+    buf.reflow(4, 24);
+    assert!(!buf.parser.screen().alternate_screen());
+    assert!(
+        buf.parser.screen().contents().contains("host$ vim"),
+        "reflow replay must also exit alt screen: {:?}",
+        buf.parser.screen().contents()
+    );
+
+    assert_eq!(buf.stop_session_log().as_deref(), Some(path.as_path()));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("host$ vim"), "{text}");
+    assert!(!text.contains("LOCAL_NOTICE"), "{text}");
+    assert!(!text.contains("1049"), "{text}");
+}
+
+#[test]
+fn local_terminal_notices_stay_out_of_session_log_and_preserve_open_prompt() {
+    let dir = std::env::temp_dir().join(format!("ms-local-notice-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("picked.log");
+    let mut buf = make_buf(6, 60, &[], &["Router> "], 0);
+    buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "core switch".into(),
+        target: "serial COM3 @9600".into(),
+        mode: crate::config::SessionLogMode::Default,
+    });
+    buf.start_session_log_at(&path).unwrap();
+
+    // Starting a log from the tab menu prints a local `[session log]` banner:
+    // it must appear on screen without polluting the new log or breaking the
+    // open `Router> ` prompt seeded by `write_screen_snapshot`.
+    tab_session_log::notice(&mut buf, "32", "[session log] recording to picked.log");
+    assert!(buf
+        .parser
+        .screen()
+        .contents()
+        .contains("[session log] recording to picked.log"));
+
+    let _ = buf.ingest(b"show version\r\nVersion 1.0\r\n");
+
+    let bufs = TermBuffers::default();
+    bufs.lock()
+        .unwrap()
+        .insert("tab".into(), Arc::new(Mutex::new(buf)));
+
+    ingest_local_terminal_output(
+        &bufs,
+        "tab",
+        b"\r\n[meatshell] Cannot open foo.bin: binary file\r\n",
+    );
+
+    // Even if the stream disconnected mid-OSC, a local disconnect hint must
+    // still render on screen instead of being swallowed into `csi_pending`.
+    with_term_buf(&bufs, "tab", |b| {
+        let _ = b.ingest(b"\x1b]0;half-title");
+        assert!(b.csi_state == CsiState::Osc);
+    });
+    ingest_local_terminal_output(&bufs, "tab", b"\r\n\x1b[31mDisconnected\x1b[0m\r\n");
+
+    let closed = with_term_buf(&bufs, "tab", |b| {
+        assert!(
+            b.parser.screen().contents().contains("Disconnected"),
+            "disconnect notice must survive pending OSC: {:?}",
+            b.parser.screen().contents()
+        );
+        b.stop_session_log()
+    })
+    .unwrap();
+    assert_eq!(closed.as_deref(), Some(path.as_path()));
+
+    // `apply_session_log_to_buffer` failure notice also uses `ingest_local`
+    // (`&path` is an existing regular file, so using it as the log directory fails).
+    let mut err_buf = make_buf(4, 200, &[], &[], 0);
+    err_buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "bad".into(),
+        target: "local".into(),
+        mode: crate::config::SessionLogMode::On,
+    });
+    let _ = err_buf.ingest(b"\x1b]0;half-title");
+    apply_session_log_to_buffer(&mut err_buf, true, &path);
+    let err_screen = err_buf.parser.screen().contents();
+    assert!(
+        err_screen.contains("[会话日志]") || err_screen.contains("[session log]"),
+        "log-creation failure notice must render despite pending OSC: {err_screen:?}"
+    );
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("Router> show version"), "{text}");
+    assert!(text.contains("Version 1.0"), "{text}");
+    assert!(!text.contains("[session log] recording"), "{text}");
+    assert!(!text.contains("Cannot open foo.bin"), "{text}");
+    assert!(!text.contains("Disconnected"), "{text}");
+}
