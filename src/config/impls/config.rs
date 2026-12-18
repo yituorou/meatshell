@@ -540,13 +540,21 @@ pub(crate) fn is_reserved_session_group(name: &str) -> bool {
 pub(crate) const GROUP_SEPARATOR: char = '/';
 
 /// Canonical form of a group path: segments trimmed, empty ones dropped
-/// (" a // b " → "a/b").
+/// (" a // b " → "a/b"). Zero-width padding is trimmed too, so an imported
+/// name such as "\u{200b}" becomes empty and is filtered out instead of
+/// rendering as a nameless folder row (#647).
 pub(crate) fn normalize_group_path(raw: &str) -> String {
     raw.split(GROUP_SEPARATOR)
-        .map(str::trim)
+        .map(|segment| segment.trim_matches(is_group_padding))
         .filter(|segment| !segment.is_empty())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Whitespace plus the invisible characters external exports pad names with:
+/// zero-width space/joiners, word joiner, the bidi marks and the BOM.
+fn is_group_padding(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
 }
 
 /// "a/b/c" → Some("a/b"); a top-level folder has no parent.
@@ -2882,6 +2890,14 @@ mod tests {
         assert!(normalize_session_group_paths(&mut cfg));
         assert_eq!(cfg.groups, ["x/y"]);
         assert_eq!(cfg.collapsed_session_groups.unwrap(), ["x/y"]);
+    }
+
+    #[test]
+    fn issue_647_invisible_folder_names_are_dropped() {
+        assert_eq!(normalize_group_path("\u{200b}"), "");
+        assert_eq!(normalize_group_path("\u{feff} \u{200c}"), "");
+        assert_eq!(normalize_group_path(" 公司\u{200b} "), "公司");
+        assert_eq!(normalize_group_path("a\u{200b}/ b "), "a/b");
     }
 
     #[test]
