@@ -414,6 +414,9 @@ fn normalize_hex_color(value: &str) -> Option<String> {
     Some(format!("#{}", digits.to_ascii_uppercase()))
 }
 
+/// How many working folders per agent launcher are kept for the picker.
+const AGENT_DIRECTORY_HISTORY: usize = 8;
+
 /// A brand-new config (no file yet, or the old one was corrupt). Seeds the
 /// new-user default layout (#new-user-defaults): ms wallpaper, welcome page as
 /// a left sidebar, resource panel docked right, 15% wallpaper transparency, and
@@ -1567,6 +1570,33 @@ impl ConfigStore {
 
     pub fn set_agent_directory(&mut self, dir: &str) {
         self.cache.agent_directory = dir.trim().to_string();
+    }
+
+    /// Working folders picked for one agent launcher, newest first.
+    pub fn agent_directories(&self, id: &str) -> &[String] {
+        self.cache
+            .agent_directories
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Remember `dir` as the agent's latest working folder: newest first, no
+    /// duplicates, and only the most recent [`AGENT_DIRECTORY_HISTORY`] kept so
+    /// the picker stays short.
+    pub fn record_agent_directory(&mut self, id: &str, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        let list = self
+            .cache
+            .agent_directories
+            .entry(id.to_string())
+            .or_default();
+        list.retain(|entry| entry != dir);
+        list.insert(0, dir.to_string());
+        list.truncate(AGENT_DIRECTORY_HISTORY);
     }
 
     /// Add a user-defined agent launcher (#427). Returns false (and adds
@@ -3499,6 +3529,51 @@ mod tests {
         assert_eq!(std::fs::read(backup.join("secret.key")).unwrap(), [7u8; 32]);
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// The folder picker's history: per agent, newest first, no duplicates,
+    /// bounded, and written to disk for the next launch.
+    #[test]
+    fn agent_folders_are_remembered_per_agent_and_persisted() {
+        let mut store = temp_store();
+        store.cache = serde_json::from_str("{}").unwrap();
+        assert!(store.agent_directories("agent:claude").is_empty());
+
+        store.record_agent_directory("agent:claude", "/w/one");
+        store.record_agent_directory("agent:claude", "/w/two");
+        // Picking an old folder again moves it to the front, no duplicate.
+        store.record_agent_directory("agent:claude", "/w/one");
+        assert_eq!(
+            store.agent_directories("agent:claude").to_vec(),
+            vec!["/w/one", "/w/two"]
+        );
+        // Other agents keep their own list; blank folders are ignored.
+        store.record_agent_directory("agent:codex", "/w/three");
+        store.record_agent_directory("agent:codex", "   ");
+        assert_eq!(
+            store.agent_directories("agent:codex").to_vec(),
+            vec!["/w/three"]
+        );
+        assert_eq!(store.agent_directories("agent:claude").len(), 2);
+
+        // Only the most recent few are kept, so the picker stays short.
+        for i in 0..12 {
+            store.record_agent_directory("agent:claude", &format!("/w/{i}"));
+        }
+        let kept = store.agent_directories("agent:claude").to_vec();
+        assert_eq!(kept.len(), 8);
+        assert_eq!(kept[0], "/w/11");
+        assert_eq!(kept[7], "/w/4");
+
+        store.save().unwrap();
+        let raw = std::fs::read_to_string(&store.path).unwrap();
+        let disk: ConfigFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(disk.agent_directories["agent:claude"], kept);
+        assert_eq!(
+            disk.agent_directories["agent:codex"],
+            vec!["/w/three".to_string()]
+        );
+        let _ = std::fs::remove_file(&store.path);
     }
 
     #[test]

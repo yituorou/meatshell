@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **点开智能体先选工作目录，并记住每个智能体用过的目录。** 以前点侧栏或标签栏启动菜单里的 Claude Code、Codex 等，只能按设置里的那一个默认目录打开，想换个仓库就得先去改设置。现在点击内置智能体会先弹出目录选择框：列出该智能体最近用过的目录（按智能体分开记录，最近用的排在最前，最多保留 8 个），默认选中上次用的那个，回车或「在此启动」就在该目录开始；也可以点历史项，或用「浏览…」调系统选目录框挑一个新目录，选过的目录下次会出现在列表里。自定义智能体（有自己的启动目录）和本地 shell 保持原行为。
+- **Pick a folder when launching an agent, remembered per agent.** Clicking Claude Code, Codex or any other detected agent in the sidebar or the tab bar's launch menu used to open it in the single default folder from Settings. A click now opens a folder picker listing that agent's recent folders (kept separately per agent, most recent first, at most eight), with the last one preselected: Enter or "Start here" launches there, while a recent row or "Browse…" (the system folder dialog) picks another folder that shows up in the list next time. Custom agents with their own start folder and the local shells behave as before.
+
 - **明确 Windows 最低版本（#639）。** Windows 8.1 / Server 2012 R2 双击会提示「无法定位程序输入点 SystemParametersInfoForDpi」：该 API 是 Windows 10 1607 才引入的，GUI 依赖栈（winit / Slint）启动时就要用到，项目代码无法绕过。README 现已写明需要 Windows 10（1607）或更高（含 Server 2016+），MSI 安装器也会在安装前检测系统版本并给出说明，不再让用户装完才发现打不开。
 - **Windows minimum version is now stated (#639).** On Windows 8.1 / Server 2012 R2 the app fails at launch with "entry point not found: SystemParametersInfoForDpi" — that API arrived in Windows 10 1607 and the GUI stack (winit / Slint) imports it, so no project-level workaround exists. The README now states Windows 10 (1607)+ / Server 2016+, and the MSI installer checks the OS version up front instead of letting the install finish and the app fail to start.
 

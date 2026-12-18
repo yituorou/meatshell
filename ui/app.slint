@@ -1415,6 +1415,7 @@ export component AppWindow inherits Window {
         root.tab-rename-open ? ModalKind.tab-rename :
         root.group-dialog-open ? ModalKind.group :
         root.batch-import-open ? ModalKind.batch-import :
+        root.agent-dir-open ? ModalKind.agent-dir :
         root.dialog-open ? ModalKind.session :
         root.quick-cmd-manage-open ? ModalKind.quick-commands :
         root.interface-open ? ModalKind.settings :
@@ -1440,6 +1441,16 @@ export component AppWindow inherits Window {
     in-out property <bool> batch-import-open: false;  // text batch-import dialog (#150)
     in-out property <string> batch-import-text;       // the textarea content
     callback batch-import-confirm(string /* pasted text */);
+    // Working-folder picker for a detected agent launcher. `agent-dir-history`
+    // holds that agent's recent folders, newest first; the first one is
+    // preselected by Rust.
+    in-out property <bool> agent-dir-open: false;
+    in-out property <string> agent-dir-agent;      // display name of the agent
+    in-out property <string> agent-dir-current;    // the folder that will be used
+    in-out property <[string]> agent-dir-history;
+    callback agent-dir-confirm();
+    callback agent-dir-cancel();
+    callback agent-dir-browse();                   // native folder picker
     // Multi-line terminal paste safety prompt (#262).
     in-out property <bool> paste-confirm-open: false;
     in-out property <string> paste-confirm-tab;
@@ -5665,6 +5676,129 @@ export component AppWindow inherits Window {
                             root.batch-import-confirm(root.batch-import-text);
                             root.batch-import-open = false;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Working-folder picker for a detected agent launcher: a click on the
+    // agent row lands here first, offering that agent's recent folders.
+    if root.agent-dir-open : ModalLayer {
+        is-open: true;
+        is-mac: root.is-mac;
+        covered: root.active-modal != ModalKind.agent-dir;
+        confirm-on-enter: true;
+        cancel-requested => { root.agent-dir-cancel(); }
+        confirm-requested => { root.agent-dir-confirm(); }
+        width: parent.width;
+        height: parent.height;
+        background: #000000aa;
+        dismiss-on-backdrop: true;
+        Rectangle {
+            width: 520px;
+            // No history yet: keep the card short instead of showing a tall
+            // empty list.
+            height: root.agent-dir-history.length == 0 ? 300px : 400px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.popup-bg;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000080;
+            TouchArea {}   // swallow clicks inside the card
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: root.lang-en ? "Choose a working folder" : "选择工作目录";
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-xl;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.lang-en
+                        ? "Where should " + root.agent-dir-agent + " start?"
+                        : "选择 " + root.agent-dir-agent + " 的工作目录";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+                // Recent folders for this agent, newest first.
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    background: Theme.bg-root;
+                    clip: true;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            padding: 4px;
+                            spacing: 2px;
+                            if root.agent-dir-history.length == 0 : Text {
+                                text: root.lang-en
+                                    ? "No folders used yet — pick one below."
+                                    : "还没有历史目录，可用下方的「浏览…」选择。";
+                                color: Theme.text-muted;
+                                font-size: Theme.fs-sm;
+                            }
+                            for dir in root.agent-dir-history : Rectangle {
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                background: root.agent-dir-current == dir
+                                    ? Theme.bg-active : transparent;
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    text: dir;
+                                    color: Theme.text-primary;
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.fs-sm;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.agent-dir-current = dir; }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    GhostButton {
+                        text: root.lang-en ? "Browse…" : "浏览…";
+                        clicked => { root.agent-dir-browse(); }
+                    }
+                    Text {
+                        text: root.agent-dir-current == ""
+                            ? (root.lang-en ? "Home folder" : "用户主目录")
+                            : root.agent-dir-current;
+                        color: Theme.text-muted;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    GhostButton {
+                        text: @tr("Cancel");
+                        clicked => { root.agent-dir-cancel(); }
+                    }
+                    PrimaryButton {
+                        text: root.lang-en ? "Start here" : "在此启动";
+                        clicked => { root.agent-dir-confirm(); }
                     }
                 }
             }

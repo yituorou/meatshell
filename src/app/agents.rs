@@ -171,6 +171,35 @@ fn agent_spec(id: &str) -> Option<&'static AgentSpec> {
     AGENTS.iter().find(|spec| spec.key == key)
 }
 
+/// Whether `id` launches a detected agent (not a user-defined one). Those
+/// clicks ask for the working folder first; custom agents keep their own
+/// configured folder and the local shells open in their fixed place.
+pub(super) fn is_detected_agent(id: &str) -> bool {
+    id.starts_with(AGENT_ID_PREFIX) && !id.starts_with(CUSTOM_ID_PREFIX)
+}
+
+/// Fill a window's working-folder picker for the detected agent `id` and open
+/// it. `history` is that agent's recent folders, newest first; the preselected
+/// folder is the last one used, else the Settings → AI agents default, else the
+/// home folder (an empty path).
+pub(super) fn open_directory_picker(w: &super::AppWindow, store: &ConfigStore, id: &str) {
+    let history = store.agent_directories(id);
+    let current = history
+        .first()
+        .map(String::as_str)
+        .unwrap_or_else(|| store.agent_directory())
+        .to_string();
+    w.set_agent_dir_agent(agent_name(store, id).unwrap_or_default().into());
+    w.set_agent_dir_history(slint::ModelRc::new(slint::VecModel::from(
+        history
+            .iter()
+            .map(|dir| slint::SharedString::from(dir.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    w.set_agent_dir_current(current.into());
+    w.set_agent_dir_open(true);
+}
+
 /// Local shell session in the "agents" group that runs `command` (a command
 /// line in the hosting shell's syntax). `label` is the Quick connect subtitle.
 fn agent_shell_session(id: &str, name: &str, command: String, label: String) -> Session {
@@ -570,6 +599,17 @@ mod tests {
         assert!(agent_spec("agent:unknown").is_none());
         assert!(agent_spec("system:powershell").is_none());
         assert!(agent_spec("agent:custom:claude").is_none());
+    }
+
+    /// Only detected agents ask for a folder; custom agents keep their own and
+    /// the local shells open in their fixed place.
+    #[test]
+    fn only_detected_agents_prompt_for_a_working_folder() {
+        assert!(is_detected_agent("agent:claude"));
+        assert!(is_detected_agent("agent:cursor"));
+        assert!(!is_detected_agent("agent:custom:42"));
+        assert!(!is_detected_agent("system:shell"));
+        assert!(!is_detected_agent("saved-session"));
     }
 
     #[test]

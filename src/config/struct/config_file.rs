@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Credential, DockEdgeSer, OutputHighlightRule, QuickCommand, Secret, Session};
@@ -126,6 +128,11 @@ pub struct ConfigFile {
     /// which is what a shell opens in by itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_directory: String,
+    /// Working folders picked for each agent launcher (`agent:<key>` as the
+    /// key), newest first. The folder picker preselects the first entry, so
+    /// reopening an agent returns to where it last ran.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_directories: BTreeMap<String, Vec<String>>,
     /// User-defined local shells listed with the built-in ones (#538).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_shells: Vec<CustomShell>,

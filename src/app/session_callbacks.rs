@@ -1331,6 +1331,59 @@ pub(super) fn wire_session_callbacks(
         });
     }
 
+    // ── Agent working-folder picker ────────────────────────────────────────
+    // Clicking a detected agent asks where it should start. `pending_agent`
+    // holds the id while the picker is open; confirming stores the chosen
+    // folder in `approved_dir` and dispatches connect-session again, which then
+    // starts the agent there. Cancelling drops the pending id.
+    let pending_agent: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let approved_dir: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
+    {
+        let weak = window.as_weak();
+        let pending = pending_agent.clone();
+        window.on_agent_dir_cancel(move || {
+            pending.borrow_mut().take();
+            if let Some(w) = weak.upgrade() {
+                w.set_agent_dir_open(false);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_agent_dir_browse(move || {
+            let Some(folder) = DialogOwner::of_weak(&weak).file().pick_folder() else {
+                return;
+            };
+            if let Some(w) = weak.upgrade() {
+                w.set_agent_dir_current(folder.to_string_lossy().to_string().into());
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = store.clone();
+        let pending = pending_agent.clone();
+        let approved = approved_dir.clone();
+        window.on_agent_dir_confirm(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let dir = w.get_agent_dir_current().to_string();
+            let Some(id) = pending.borrow_mut().take() else {
+                w.set_agent_dir_open(false);
+                return;
+            };
+            w.set_agent_dir_open(false);
+            // Only a real folder is worth remembering: an empty path means the
+            // user's home, which is what a shell opens in anyway.
+            if !dir.trim().is_empty() {
+                let mut s = store.borrow_mut();
+                s.record_agent_directory(&id, &dir);
+                let _ = s.save();
+            }
+            *approved.borrow_mut() = Some((id.clone(), dir));
+            w.invoke_connect_session(id.into());
+        });
+    }
+
     // Connect session -> open a new terminal tab.
     {
         let weak = window.as_weak();
@@ -1356,21 +1409,35 @@ pub(super) fn wire_session_callbacks(
         let connect_panes = panes_model.clone();
         let connect_splitters = splitters_model.clone();
         let connect_rdp = rdp.clone();
+        let pending_agent = pending_agent.clone();
+        let approved_dir = approved_dir.clone();
         let repeat_guard = RefCell::new(DoubleClickGuard::default());
         window.on_connect_session(move |id: SharedString| {
             let id = id.to_string();
+            // The second dispatch after the folder picker carries the folder
+            // the user chose; it must not be mistaken for a repeat click.
+            let from_picker = {
+                let approved = approved_dir.borrow();
+                matches!(approved.as_ref(), Some((agent, _)) if agent == &id)
+            };
+            let chosen_dir = if from_picker {
+                approved_dir.borrow_mut().take().map(|(_, dir)| dir)
+            } else {
+                None
+            };
             // A session row connects on every click release, so a double-click
             // arrives here twice: two tabs, or two stacked RDP windows that
             // kick each other off (#511). Only the first click connects.
-            if !repeat_guard
-                .borrow_mut()
-                .allow(&id, std::time::Instant::now())
+            if chosen_dir.is_none()
+                && !repeat_guard
+                    .borrow_mut()
+                    .allow(&id, std::time::Instant::now())
             {
                 return;
             }
             let builtin =
                 id.starts_with("system:") || id.starts_with(super::agents::AGENT_ID_PREFIX);
-            let session = if builtin {
+            let mut session = if builtin {
                 match resolve_builtin_session(&store.borrow(), &id) {
                     Some(s) => s,
                     None => {
@@ -1392,6 +1459,18 @@ pub(super) fn wire_session_callbacks(
                     None => return,
                 }
             };
+            // A detected agent starts in the folder the picker returned; it was
+            // resolved above so an uninstalled agent is reported before asking.
+            if chosen_dir.is_none() && super::agents::is_detected_agent(&id) {
+                if let Some(w) = weak.upgrade() {
+                    super::agents::open_directory_picker(&w, &store.borrow(), &id);
+                    *pending_agent.borrow_mut() = Some(id);
+                }
+                return;
+            }
+            if let Some(dir) = chosen_dir {
+                session.local_working_dir = dir;
+            }
             // Recent connections (welcome page / empty main area). RDP counts
             // too: it is a connection, just in the system client's window.
             if let Some(w) = weak.upgrade() {
