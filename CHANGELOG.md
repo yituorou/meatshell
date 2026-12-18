@@ -5,6 +5,14 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **鼠标移动不再把点击和拖拽挤在后面（#625）。** 标签页会把鼠标的每一个采样都发出去，高回报率鼠标一秒上千个；远端是逐条处理输入、同时还在重绘桌面的，这些位置等排到队时早已过时，而用户真正在等的点击排在了它们后面——看上去就是"光标跟手了，但每次点击、每次拖拽都要等一等"。现在裸移动按每秒 100 次节流（与系统客户端一致，也远超任何窗口能表现的次数），只保留最新的位置、丢弃排队期间已过时的位置；带按键、滚轮或键盘的事件永远立即发送，点击不会为了等下一个时间片而停在本地。`RUST_LOG=debug` 下每秒会记录实际发出的移动次数与被丢弃的过时次数，便于对照链路延迟判断瓶颈在哪一侧。
+- **Pointer moves no longer push clicks and drags behind them (#625).** The tab sent every mouse sample — a high-polling mouse is a thousand a second — and the far side handles input one event at a time while it is also repainting the desktop, so those positions were stale by the time they were read and the click the user was waiting for queued behind them: the cursor follows the mouse, but every click and every drag waits. Bare moves are now paced at 100 per second (what the system client asks for, and more than any window can show), keeping only the newest position and dropping the ones that went stale while they queued; anything carrying a button, a wheel notch or a key is sent at once, so a click never sits in the client waiting for the next slot. With `RUST_LOG=debug` the session logs the moves actually sent and the stale ones dropped each second, which tells a flooded wire apart from a slow link.
+
+- **老配置文件不会再因为缺少认证方式字段而加载失败。** `auth` 字段是后来才加的，却一直是必填项：写在这个字段出现之前的配置文件一读就整条丢掉，会话列表里凭空少了几个主机。现在缺这个字段时按密码登录读入，也就是那些配置当年的实际含义。
+- **Config files written before the authentication field existed load again.** `auth` is required and always has been since it was introduced, so a config from before that point failed to deserialize and its sessions silently vanished from the list. A missing field now reads as a password logon, which is what those sessions meant.
+
+- **发布流程补齐了 RPM 打包。** 0.8.8 的更新日志里提到了 `.rpm` 安装包，应用内更新也会去找它，但发版流程里那一节从来没进主干：生成、上传产物、附到 GitHub Release 三步都缺，所以发布页上根本没有这个文件。现在三步都在，Linux 构建会顺带产出 `meatshell-<版本>-linux-<架构>.rpm`。
+- **The release workflow builds the RPM again.** The 0.8.8 notes announced `.rpm` packages and the in-app updater looks for them, but the workflow steps that generate, upload and attach the file never reached the main branch, so no release ever carried one. All three are back: a Linux build now also produces `meatshell-<version>-linux-<arch>.rpm`.
 
 ## [0.8.8] - 2026-12-14
 
