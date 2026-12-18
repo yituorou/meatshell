@@ -46,6 +46,18 @@ use crate::i18n::t;
 /// of one costs nothing but a wakeup.
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(8);
 
+/// The most bare pointer moves the wire gets per second.
+///
+/// A tab reports every mouse sample, and a high-polling mouse is a thousand of
+/// them a second; the far side handles input one event at a time on the same
+/// side that is repainting the desktop. Sending all of them puts the move the
+/// user is waiting for behind a queue of positions that are already stale,
+/// which reads exactly as "the cursor follows the mouse but every click lands
+/// late" (#625). Moves are therefore paced — 100 per second is what the system
+/// client asks for, and it is more than any window can show. Anything carrying
+/// a button is never held back: a click must not wait for the next slot.
+const MOVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// The handshake is a conversation with several round trips, so it gets the
 /// usual connect budget instead of the polling timeout above.
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -408,6 +420,14 @@ fn session_loop(
     // is held here — dropping it made every click during a window resize land
     // on nothing.
     let mut deferred: Vec<Input> = Vec::new();
+    // The newest move held back by `MOVE_INTERVAL`, if the wire just got one.
+    let mut held_move: Option<Input> = None;
+    // When a bare move last went out; moves wait `MOVE_INTERVAL` from here.
+    let mut last_move = std::time::Instant::now() - MOVE_INTERVAL;
+    // What the pacer did this second, so a report of a laggy click can be read
+    // against how much of the wire the moves were taking (#625).
+    let (mut moves_sent, mut moves_dropped) = (0u32, 0u32);
+    let mut counted_from = std::time::Instant::now();
     // Locks and file transfers inside the clipboard channel expire on their own
     // clock, which only moves when it is driven.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -448,6 +468,11 @@ fn session_loop(
         // Everything queued is sent as one batch, so a drag does not turn into
         // one TLS record per pixel.
         let mut batch = std::mem::take(&mut deferred);
+        // Whatever was held by the pacer goes first, so the move the user made
+        // last is the one a new move replaces.
+        if let Some(held) = held_move.take() {
+            merge(&mut batch, held);
+        }
         loop {
             match requests.try_recv() {
                 Ok(input) => merge(&mut batch, input),
@@ -470,6 +495,14 @@ fn session_loop(
                 deferred.drain(..deferred.len() - MAX_DEFERRED_INPUT);
             }
         } else {
+            // Bare moves are paced; a batch that carries a button, a wheel or a
+            // key is sent as it stands — see `pace_moves`.
+            let queued = batch.len();
+            if let Some(newest) = pace_moves(&mut batch, last_move.elapsed() >= MOVE_INTERVAL) {
+                moves_dropped = moves_dropped.saturating_add(queued.saturating_sub(1) as u32);
+                held_move = Some(newest);
+            }
+            let sending_move = batch.iter().any(is_plain_move);
             for input in batch {
                 match input {
                     Input::Resize { width, height } => {
@@ -489,10 +522,28 @@ fn session_loop(
                     .process_fastpath_input(&mut image, &events)
                     .map_err(|error| format!("{}: {error}", t("无法发送输入", "cannot send input")))?;
                 write_frames(outputs, &mut framed, meter)?;
+                if sending_move {
+                    last_move = std::time::Instant::now();
+                    moves_sent = moves_sent.saturating_add(1);
+                }
                 if copy_damage(&mut stage, &image, frame) && pending.is_none() {
                     pending = Some(std::time::Instant::now());
                 }
             }
+        }
+
+        // How much of the wire the pointer was taking. A tab reporting a high
+        // polling mouse floods the far side with positions it can no longer
+        // use, and the click the user is waiting for queues behind them; the
+        // two numbers are what tells that apart from a slow link (#625).
+        if counted_from.elapsed() >= std::time::Duration::from_secs(1) {
+            if moves_sent > 0 || moves_dropped > 0 {
+                tracing::debug!(
+                    "rdp: {moves_sent} pointer moves/s sent, {moves_dropped} stale ones dropped"
+                );
+            }
+            (moves_sent, moves_dropped) = (0, 0);
+            counted_from = std::time::Instant::now();
         }
 
         // The desktop follows the shape of the tab. The frame is not reallocated
@@ -888,6 +939,35 @@ fn publish_if_due(
     *pending = None;
 }
 
+/// A bare pointer move: the only input that may be dropped or delayed.
+///
+/// A press carries `DOWN`, a release carries just the button bit, a wheel
+/// carries wheel flags — none of them is this, so none of them is ever held.
+fn is_plain_move(input: &Input) -> bool {
+    let Input::Pointer { buttons, .. } = input else {
+        return false;
+    };
+    buttons.contains(PointerFlags::MOVE) && !buttons.contains(PointerFlags::DOWN)
+}
+
+/// Drop stale moves and hand back the one worth keeping, when the wire is not
+/// due for another.
+///
+/// `due` is false while the last move is younger than `MOVE_INTERVAL`. In that
+/// case every position in the batch is already out of date — the mouse has
+/// moved past them while they queued — so only the newest survives, and it is
+/// returned to be sent on a later turn. A batch that carries anything else is
+/// left untouched and sent immediately: a click waiting behind a move is a
+/// click that lands late.
+fn pace_moves(batch: &mut Vec<Input>, due: bool) -> Option<Input> {
+    if due || batch.is_empty() || !batch.iter().all(is_plain_move) {
+        return None;
+    }
+    let newest = batch.pop();
+    batch.clear();
+    newest
+}
+
 /// Fold one input into the batch waiting to be sent.
 ///
 /// A plain move supersedes the move before it — the intermediate positions are
@@ -901,12 +981,7 @@ fn merge(batch: &mut Vec<Input>, input: Input) {
         batch.push(input);
         return;
     }
-    let Input::Pointer { buttons, .. } = input else {
-        batch.push(input);
-        return;
-    };
-    let is_move = buttons.contains(PointerFlags::MOVE) && !buttons.contains(PointerFlags::DOWN);
-    if is_move {
+    if is_plain_move(&input) {
         if let Some(Input::Pointer { buttons: previous, .. }) = batch.last() {
             if previous.contains(PointerFlags::MOVE) && !previous.contains(PointerFlags::DOWN) {
                 *batch.last_mut().expect("just matched") = input;
@@ -1994,6 +2069,59 @@ mod tests {
         // Everything else is a picture update, not a statement about the
         // pointer: it must not repaint the cursor on every frame.
         assert!(pointer_change(&ActiveStageOutput::ResponseFrame(Vec::new())).is_none());
+    }
+
+    fn move_to(x: u16, y: u16) -> Input {
+        Input::Pointer {
+            x,
+            y,
+            buttons: PointerFlags::MOVE,
+        }
+    }
+
+    fn press_at(x: u16, y: u16) -> Input {
+        Input::Pointer {
+            x,
+            y,
+            buttons: PointerFlags::DOWN | PointerFlags::LEFT_BUTTON,
+        }
+    }
+
+    /// The wire gets one move per interval, and the one it gets is the last
+    /// position the mouse had: everything ahead of it in the batch was already
+    /// stale when it queued.
+    #[test]
+    fn a_paced_turn_keeps_only_the_newest_move() {
+        let mut batch = vec![move_to(10, 10), move_to(20, 20), move_to(30, 30)];
+        let held = pace_moves(&mut batch, false);
+
+        assert!(batch.is_empty(), "stale moves were left in the batch");
+        assert!(matches!(
+            held,
+            Some(Input::Pointer { x: 30, y: 30, buttons }) if buttons == PointerFlags::MOVE
+        ));
+    }
+
+    /// A click must never wait for the next slot, and it must not be left
+    /// behind by the sampler either: a batch with a button in it goes now.
+    #[test]
+    fn a_click_is_never_held_back_by_the_pacer() {
+        let mut batch = vec![move_to(10, 10), press_at(20, 20)];
+        assert!(pace_moves(&mut batch, false).is_none());
+        assert_eq!(batch.len(), 2, "the pacer ate a batch that carried a click");
+
+        let mut wheel = vec![Input::Wheel { x: 1, y: 2, units: 1, up: true, horizontal: false }];
+        assert!(pace_moves(&mut wheel, false).is_none());
+        assert_eq!(wheel.len(), 1);
+    }
+
+    /// Once the interval is over the move goes out, so the pointer still ends
+    /// up where the user left it.
+    #[test]
+    fn a_move_goes_out_once_the_interval_is_over() {
+        let mut batch = vec![move_to(30, 30)];
+        assert!(pace_moves(&mut batch, true).is_none());
+        assert_eq!(batch.len(), 1);
     }
 
     fn config_for(user: &str) -> Config {

@@ -143,7 +143,12 @@ pub(super) fn split_local_path(text: &str, current: &str) -> PathEdit {
         .strip_prefix("~/")
         .or_else(|| prefix.strip_prefix("~\\"))
     {
-        display_path(&home_dir().join(rest))
+        // Joining on an empty `rest` would leave a trailing separator behind,
+        // which is the home folder spelled differently from every other branch.
+        match rest.trim_end_matches(is_sep) {
+            "" => display_path(&home_dir()),
+            rest => display_path(&home_dir().join(rest)),
+        }
     } else if Path::new(prefix).is_absolute() || is_drive(prefix.trim_end_matches(|c| is_sep(c))) {
         prefix.to_string()
     } else if current.is_empty() {

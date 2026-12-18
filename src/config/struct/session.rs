@@ -158,6 +158,14 @@ pub enum AuthMethod {
     Agent,
 }
 
+impl Default for AuthMethod {
+    /// What a config file from before this field existed meant: those sessions
+    /// had nothing but a password.
+    fn default() -> Self {
+        Self::Password
+    }
+}
+
 impl AuthMethod {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -186,6 +194,9 @@ pub struct Session {
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// Absent in configs written before this field existed: those sessions had
+    /// nothing but a password, which is what `Password` means.
+    #[serde(default)]
     pub auth: AuthMethod,
     #[serde(default)]
     pub password: Secret,
@@ -474,6 +485,22 @@ mod x11_config_tests {
         assert!(restored.x11_forwarding_enabled);
         assert_eq!(restored.x11_display, ":0.0");
         assert_eq!(restored.x11_xauthority, "/tmp/.Xauthority");
+    }
+}
+
+#[cfg(test)]
+mod auth_config_tests {
+    use super::*;
+
+    /// A config written before `auth` existed must still load, and it must load
+    /// as a password login: that is what every session had back then.
+    #[test]
+    fn a_session_without_an_auth_field_logs_in_with_a_password() {
+        let mut value = serde_json::to_value(Session::new_empty()).unwrap();
+        value.as_object_mut().unwrap().remove("auth");
+
+        let restored: Session = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.auth, AuthMethod::Password);
     }
 }
 

@@ -188,11 +188,18 @@ fn detected_args(key: &str) -> Vec<String> {
     }
 }
 
+/// The program's own name, for the Quick connect subtitle.
+///
+/// Both separators are honoured on every platform: the path is typed or pasted
+/// by hand, so a Windows path can show up in a build where `Path` only knows
+/// `/` — and taking that whole string as the name is what put
+/// `C:\msys64\usr\bin\zsh` under the row instead of `zsh`.
 fn program_stem(program: &str) -> String {
-    Path::new(program)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| program.to_string())
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => name.to_string(),
+    }
 }
 
 fn shell_session(id: &str, name: &str, program: String, args: Vec<String>) -> Session {

@@ -176,11 +176,10 @@ fn release(window: &MinimalSoftwareWindow, x: f32, y: f32) {
 }
 fn copy(window: &MinimalSoftwareWindow) {
     use slint::platform::Key;
-    let modifier = if cfg!(target_os = "macos") {
-        Key::Meta
-    } else {
-        Key::Control
-    };
+    // The editor copies on the control modifier: slint's macOS backend reports
+    // Command as that modifier, and a synthetic event can only set it by
+    // pressing Control itself — a synthetic Meta press types a literal "c".
+    let modifier = Key::Control;
     for text in [slint::SharedString::from(modifier), "c".into()] {
         window.dispatch_event(WindowEvent::KeyPressed { text });
     }
@@ -403,11 +402,9 @@ fn session_cancel_shortcuts_work_on_open_and_in_focused_inputs() {
         );
         ui.set_covered(false);
         settle();
-        let command = if cfg!(target_os = "macos") {
-            Key::Meta
-        } else {
-            Key::Control
-        };
+        // Command on macOS reaches the dialog as the control modifier, and a
+        // synthetic event can only set that by pressing Control itself.
+        let command = Key::Control;
         window.dispatch_event(WindowEvent::KeyPressed {
             text: command.into(),
         });
@@ -548,8 +545,10 @@ fn advanced_session_body_scrolls_to_bottom_trigger_button_without_occlusion() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/session-editor-short-bottom.png");
         image::save_buffer(path, &bytes, 700, 600, image::ColorType::Rgb8).unwrap();
 
-        press(&window, 505., 456.);
-        release(&window, 505., 456.);
+        // Scrolled down, the body puts the right-aligned "Add trigger" button
+        // over (500, 306); the pinned footer starts below y=520.
+        press(&window, 500., 306.);
+        release(&window, 500., 306.);
         render_short();
         assert_eq!(
             ui.get_add_trigger_count(),
