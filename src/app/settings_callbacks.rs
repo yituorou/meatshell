@@ -23,6 +23,8 @@ pub(super) fn apply_saved_appearance(ctx: &WinCtx) {
     {
         let is_dark = theme_pref_is_dark(&store.borrow());
         window.set_dark_mode(is_dark);
+        // Keep the settings page's three-way choice (#646) on the stored value.
+        window.set_theme_pref(store.borrow().theme_pref().into());
     }
     // On macOS, app shortcuts use Cmd (⌘) so physical Ctrl stays free for the
     // shell (#158); on Windows/Linux they stay Ctrl-based.

@@ -783,6 +783,14 @@ export component AppWindow inherits Window {
     // Two-way binding to Theme.dark — Rust reads/writes this property and
     // Slint propagates it to every widget that references Theme colours.
     in-out property <bool> dark-mode <=> Theme.dark;
+    // Light/dark preference (#646): "system" follows the OS appearance,
+    // "light" / "dark" pin one. Persisted by Rust; the sidebar toggle writes
+    // light/dark here so the settings choice stays in step.
+    in-out property <string> theme-pref: "system";
+    callback set-theme-pref(string);
+    // Internal (#646): the OS appearance changed while the preference is
+    // "system", so Rust applies it without going through the settings page.
+    callback apply-system-theme(bool /* dark */);
     // Keep Slint's std-widgets (LineEdit / Button / ComboBox in the dialogs) in
     // step with our theme — otherwise in light mode they keep the platform/dark
     // palette and their text/borders blend into the light dialog background.
@@ -5915,6 +5923,8 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     lang-en: root.lang-en;
                     is-windows: root.is-windows;
+                    theme-pref: root.theme-pref;
+                    set-theme-pref(v) => { root.set-theme-pref(v); }
                     renderer-mode <=> root.renderer-mode;
                     term-fonts: root.term-fonts;
                     term-font-family: root.term-font-family;
