@@ -494,6 +494,9 @@ pub(crate) struct KeyModes<'a> {
 
 /// Encode a key with the built-in xterm-256color profile and no negotiated
 /// terminal state. Kept for callers that only have DECCKM to go on.
+/// Production inputs use `key_to_pty_bytes_with_modes`; this simpler form is
+/// still exercised by the unit tests below.
+#[allow(dead_code)]
 pub(crate) fn key_to_pty_bytes(
     key: &str,
     ctrl: bool,

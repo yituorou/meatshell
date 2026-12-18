@@ -90,6 +90,7 @@ const FRAME_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// How often the clipboard channel's own expiries are driven. IronRDP suggests
 /// five seconds; locks and transfers time out after sixty.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const CLIPBOARD_TIMEOUT_TICK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A frame normally waits for the end of the burst it belongs to. Past this age
@@ -109,6 +110,8 @@ pub(crate) struct Config {
     /// The clipboard bridge for this connection (`src/rdp_clip.rs`): a factory
     /// for the channel's backend plus the queue of messages the UI-thread
     /// clipboard produces. `None` opens the session without a clipboard.
+    /// Only read on macOS/Linux; Windows opens the session with no clipboard.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     pub(crate) clipboard: Option<crate::rdp_clip::Link>,
     pub(crate) user: String,
     pub(crate) domain: String,
@@ -279,6 +282,12 @@ pub(crate) fn connect(
     Live { input, meter }
 }
 
+// `config.clipboard.take()` below needs `mut`, but that path is macOS/Linux
+// only. On Windows the embedded clipboard is not used and `config` is read-only.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    allow(unused_mut)
+)]
 fn run(
     mut config: Config,
     frame: &Mutex<Frame>,
@@ -1489,7 +1498,10 @@ const RDPSND_CHANNEL: ironrdp_pdu::gcc::ChannelName =
 /// The drive this machine announces, and the name Explorer shows for it.
 ///
 /// RDPDR allows device ids 1..=26 for drives (`C:`..`Z:`); one is enough here.
+/// Drive redirection (`drive_channel`) is macOS/Linux only; Windows uses mstsc.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const SHARE_DEVICE_ID: u32 = 1;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const SHARE_NAME: &str = "meatshell";
 
 /// A sound channel that plays nothing.
