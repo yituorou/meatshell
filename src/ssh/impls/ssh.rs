@@ -402,11 +402,10 @@ async fn open_auxiliary_channel(
 }
 
 /// Budget for the whole shell probe: open the channel, exec, read the answer.
-/// It is the first channel on the connection, so it carries the server's
-/// session start-up (login-shell rc files, PAM session hooks such as Ubuntu's
-/// update-motd scripts). On cloud images that alone can exceed one second,
-/// and the old 1 s budget then skipped shell integration for the whole
-/// session (#606). Hosts that answer promptly are not slowed down by this.
+/// The probe now follows the interactive shell (#644), but it still runs the
+/// user's shell start-up files, and on slow cloud hosts the old 1 s budget
+/// skipped shell integration for the whole session (#606). Hosts that answer
+/// promptly are not slowed down by this.
 const PROMPT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long to keep draining for CHANNEL_CLOSE once the answer has arrived.
 const PROMPT_PROBE_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
@@ -2555,20 +2554,6 @@ async fn run_session(
         state: x11_state.clone(),
     };
 
-    // The integration body is Bash/Zsh-specific. Probe out-of-band before the
-    // interactive channel exists, so ash/dash/fish/unknown shells never receive
-    // (and therefore can never display or get stuck parsing) the setup command.
-    let prompt_shell = if session.disable_shell_integration {
-        tracing::info!(
-            "[SESSION_START] id={} stage=shell-probe reason=disabled-by-session",
-            session.id
-        );
-        None
-    } else {
-        remote_supports_prompt_setup(&handle, &session.id).await
-    };
-    let prompt_setup_supported = prompt_shell.is_some();
-
     // --- Shell channel --------------------------------------------------
     let mut channel = network_stage(
         &format!("open shell channel at {}:{}", session.host, session.port),
@@ -2600,6 +2585,48 @@ async fn run_session(
         channel.request_shell(true),
     )
     .await?;
+
+    // The integration body is Bash/Zsh-specific. Probe out-of-band on a
+    // separate exec channel, so ash/dash/fish/unknown shells never receive
+    // (and therefore can never display or get stuck parsing) the setup
+    // command. The interactive shell's own output waits in its channel.
+    //
+    // Only after the shell request (#644): sshd keeps the PAM login messages
+    // (Ubuntu / Debian's update-motd "system information" banner, last login)
+    // for the first session it starts and discards them once that session is
+    // running, but only a PTY shell prints them. A probe started first took
+    // the banner with it. sshd handles a connection's requests in order, so
+    // the shell request above is always the first session.
+    //
+    // The shell is read while the probe runs: russh hands each channel's
+    // messages over through a bounded queue, and a full one (a long login
+    // script) would stall the whole connection, the probe included. What
+    // arrives is kept in `shell_backlog`, which the main pump replays first.
+    let mut shell_backlog: std::collections::VecDeque<Option<ChannelMsg>> =
+        std::collections::VecDeque::new();
+    let prompt_shell = if session.disable_shell_integration {
+        tracing::info!(
+            "[SESSION_START] id={} stage=shell-probe reason=disabled-by-session",
+            session.id
+        );
+        None
+    } else {
+        let mut probe = std::pin::pin!(remote_supports_prompt_setup(&handle, &session.id));
+        loop {
+            tokio::select! {
+                shell = &mut probe => break shell,
+                msg = channel.wait() => {
+                    let closed = msg.is_none();
+                    shell_backlog.push_back(msg);
+                    if closed {
+                        // The shell already ended; let the pump report it.
+                        break probe.await;
+                    }
+                }
+            }
+        }
+    };
+    let prompt_setup_supported = prompt_shell.is_some();
 
     tracing::info!(
         "[SESSION_START] id={} stage=terminal-ready elapsed_ms={}",
@@ -3108,7 +3135,14 @@ async fn run_session(
                     }
                 }
             }
-            msg = channel.wait() => {
+            // Shell output read during the probe (#644) comes first. A replayed
+            // message is ready on the first poll, so select! always takes it.
+            msg = async {
+                match shell_backlog.pop_front() {
+                    Some(msg) => msg,
+                    None => channel.wait().await,
+                }
+            } => {
                 match msg {
                     Some(ChannelMsg::Data { data }) => {
                         // Route the two ZMODEM handshakes in opposite directions:
