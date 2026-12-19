@@ -1076,13 +1076,15 @@ export component TerminalView inherits Rectangle {
                             background: Theme.term-selection;
                         }
 
-                        // Search-match highlights (behind the text).
+                        // Search-match highlights (behind the text). The fill
+                        // follows the dark/light mode and the wallpaper (see
+                        // Theme.find-fill).
                         for m in root.find-matches : Rectangle {
                             x: m.col * root.cell-w;
                             y: m.row * root.cell-h;
                             width: m.len * root.cell-w;
                             height: root.cell-h;
-                            background: Theme.warning.with-alpha(0.45);
+                            background: Theme.find-fill;
                             border-radius: 2px;
                         }
                         // The current match stands out from the others (#535).
@@ -1091,7 +1093,7 @@ export component TerminalView inherits Rectangle {
                             y: root.find-current.row * root.cell-h;
                             width: root.find-current.len * root.cell-w;
                             height: root.cell-h;
-                            background: Theme.warning.with-alpha(0.85);
+                            background: Theme.find-current-fill;
                             border-width: 1px;
                             border-color: Theme.warning;
                             border-radius: 2px;
@@ -2298,11 +2300,11 @@ export component TerminalView inherits Rectangle {
                                                     Text { text: "\u{E3C9}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
                                                     Text { text: @tr("Rename group"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             if q.orig-index == -1 : Rectangle { height: 30px; border-radius: Theme.radius-sm;
-                                                background: pg-del-ta.has-hover ? #cc333320 : transparent;
+                                                background: pg-del-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                                                 pg-del-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-quick-group(q.group); } }
                                                 HorizontalLayout { padding-left: 10px; spacing: 8px;
-                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                                                    Text { text: @tr("Delete group"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
+                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                    Text { text: @tr("Delete group"); color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             Rectangle { height: 30px; border-radius: Theme.radius-sm;
                                                 background: pg-new-ta.has-hover ? Theme.bg-hover : transparent;
                                                 pg-new-ta := TouchArea { mouse-cursor: pointer; clicked => { root.new-quick-group(); } }
@@ -2376,11 +2378,11 @@ export component TerminalView inherits Rectangle {
                                                     Text { text: "\u{E14D}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
                                                     Text { text: @tr("Duplicate"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             Rectangle { height: 28px; border-radius: Theme.radius-sm;
-                                                background: pi-del-ta.has-hover ? #cc333320 : transparent;
+                                                background: pi-del-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                                                 pi-del-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-quick-command(q.orig-index); } }
                                                 HorizontalLayout { padding-left: 10px; spacing: 8px;
-                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                                                    Text { text: @tr("Delete"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
+                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                    Text { text: @tr("Delete"); color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             Rectangle { height: 1px; background: Theme.border-subtle; }
                                             HorizontalLayout { padding-left: 10px; padding-top: 2px; spacing: 6px;
                                                 Text { text: "\u{E2C7}"; font-family: "Material Icons"; color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; }

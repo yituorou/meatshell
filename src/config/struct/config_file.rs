@@ -64,12 +64,12 @@ fn default_wallpaper() -> String {
 }
 
 /// Bump when `migrate_defaults` gains a new one-time default-layout change.
-pub const DEFAULTS_REV: u32 = 3;
+pub const DEFAULTS_REV: u32 = 4;
 
 pub(crate) const PREVIOUS_DEFAULT_WALLPAPER_TRANSPARENCY: f32 = 0.38;
 pub(crate) const PREVIOUS_DEFAULT_WALLPAPER_OVERLAY: f32 =
     1.0 - PREVIOUS_DEFAULT_WALLPAPER_TRANSPARENCY;
-pub(crate) const DEFAULT_WALLPAPER_TRANSPARENCY: f32 = 0.15;
+pub(crate) const DEFAULT_WALLPAPER_TRANSPARENCY: f32 = 0.60;
 pub(crate) const DEFAULT_WALLPAPER_OVERLAY: f32 = 1.0 - DEFAULT_WALLPAPER_TRANSPARENCY;
 /// Wallpaper transparency each display mode starts from: choosing a mode in
 /// Settings moves the transparency slider here, and it stays adjustable. A
@@ -395,10 +395,21 @@ pub struct ConfigFile {
     /// None means the user has not explicitly collapsed/expanded it yet.
     #[serde(default)]
     pub welcome_collapsed: Option<bool>,
-    /// Frosted-panel opacity over a wallpaper (0.30–1.00); user-adjustable via the
-    /// Interface › Wallpaper opacity slider. 0 = use the current default.
+    /// Background opacity shared by every page/window over a wallpaper
+    /// (0.00–1.00, slider shows it as transparency); 0 = wallpaper fully
+    /// visible, 1 = fully covered. Persisted via the Interface › Wallpaper
+    /// transparency slider.
     #[serde(default)]
     pub wallpaper_overlay: f32,
+    /// Legacy (rev 4) transparency-mode backdrop-layer opacity. Moved into
+    /// `wallpaper_overlay` on load; kept so old configs migrate once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_gap_dim: Option<f32>,
+    /// Keep dialogs, menus, dropdowns and editors on an opaque surface over a
+    /// wallpaper (readability escape hatch). False = they follow the unified
+    /// wallpaper transparency.
+    #[serde(default)]
+    pub opaque_popups: bool,
     /// Panel layout style (Settings › Wallpaper & theme): false = rounded
     /// floating cards separated by gaps, true = square panels flush together
     /// and divided by 1px lines. Default false keeps the card layout.
@@ -419,10 +430,6 @@ pub struct ConfigFile {
     /// panels (default); "frosted-glass" = blurred wallpaper + light/dark wash.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wallpaper_display_mode: String,
-    /// Transparency mode's backdrop layer opacity (0.0–0.8): a full-window
-    /// layer in the theme's root colour under all panels. None = default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wallpaper_gap_dim: Option<f32>,
     /// Terminal colour scheme used in dark mode (Settings › Terminal colours).
     /// Empty = the default MeatShell terminal colours.
     #[serde(default, skip_serializing_if = "String::is_empty")]

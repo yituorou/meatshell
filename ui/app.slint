@@ -275,7 +275,7 @@ component IconBtn inherits Rectangle {
         width: 100%; height: 100%;
         border-radius: Theme.radius-sm;
         background: ta.has-hover ? Theme.bg-hover
-            : (root.active ? Theme.accent.with-alpha(0.16) : transparent);
+            : (root.active ? Theme.select-wash(0.16) : transparent);
         animate background { duration: 120ms; easing: ease-out; }
     }
 
@@ -834,16 +834,18 @@ export component AppWindow inherits Window {
     in-out property <bool> wallpaper-active <=> Theme.wallpaper-active;
     in-out property <color> wp-accent <=> Theme.wp-accent;
     in-out property <color> wp-tint <=> Theme.wp-tint;
-    // User-adjustable wallpaper overlay opacity (0.30–1.00), persisted.
+    // The one background opacity every window/page shares (0 = wallpaper fully
+    // visible, 1 = fully covered). Persisted and shown as the "Wallpaper
+    // transparency" percentage in Settings.
     in-out property <float> wallpaper-overlay <=> Theme.panel-alpha;
     callback persist-wallpaper-overlay(float);
+    // Keep dialogs, menus and editors opaque over a wallpaper (readability).
+    in-out property <bool> opaque-popups <=> Theme.opaque-popups;
+    callback persist-opaque-popups(bool);
     // Panel layout style (Settings › Wallpaper & theme): rounded floating
     // cards separated by gaps, or square panels divided by 1px lines.
     in-out property <bool> flat-panels <=> Theme.flat-panels;
     callback set-flat-panels(bool);
-    // Transparency mode: how much the gaps between panels are dimmed (0–0.8).
-    in-out property <float> wallpaper-gap-dim <=> Theme.gap-dim;
-    callback persist-wallpaper-gap-dim(float);
     // Colour theme presets + the immersive-colours switch (Settings ›
     // Wallpaper & theme). Rust fills the palettes from the chosen preset.
     in-out property <ThemePalette> theme-palette-dark <=> Theme.palette-dark;
@@ -3901,7 +3903,7 @@ export component AppWindow inherits Window {
                                     spacing: 4px;
                                     Text {
                                         text: t.is-upload ? "\u{E5D8}" : "\u{E5DB}"; // up / down arrow
-                                        color: t.is-upload ? #639922 : #7c3aed;  // upload=green, download=accent purple
+                                        color: t.is-upload ? Theme.success : Theme.accent;  // upload=green, download=accent
                                         font-family: "Material Icons";
                                         font-size: Theme.fs-md;
                                         vertical-alignment: center;
@@ -4625,11 +4627,11 @@ export component AppWindow inherits Window {
                                             }
                                             if q.orig-index == -1 : Rectangle {
                                                 height: 30px; border-radius: Theme.radius-sm;
-                                                background: qdg-ta.has-hover ? #cc333320 : transparent;
+                                                background: qdg-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                                                 qdg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-quick-group(q.group); } }
                                                 HorizontalLayout { padding-left: 10px; spacing: 8px;
-                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                                                    Text { text: root.lang-en ? "Delete group" : "删除分组"; color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } }
+                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                    Text { text: root.lang-en ? "Delete group" : "删除分组"; color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } }
                                             }
                                             Rectangle {
                                                 height: 30px; border-radius: Theme.radius-sm;
@@ -4749,11 +4751,11 @@ export component AppWindow inherits Window {
                                                     Text { text: "\u{E14D}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
                                                     Text { text: @tr("Duplicate"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             Rectangle { height: 28px; border-radius: Theme.radius-sm;
-                                                background: qx-ta.has-hover ? #cc333320 : transparent;
+                                                background: qx-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                                                 qx-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-quick-command(q.orig-index); } }
                                                 HorizontalLayout { padding-left: 10px; spacing: 8px;
-                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                                                    Text { text: @tr("Delete"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
+                                                    Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                    Text { text: @tr("Delete"); color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; } } }
                                             Rectangle { height: 1px; background: Theme.border-subtle; }
                                             HorizontalLayout { padding-left: 10px; padding-top: 2px; spacing: 6px;
                                                 Text { text: "\u{E2C7}"; font-family: "Material Icons"; color: Theme.text-muted; font-size: Theme.fs-xs; vertical-alignment: center; }
@@ -6151,7 +6153,8 @@ export component AppWindow inherits Window {
                     wallpaper-overlay <=> root.wallpaper-overlay;
                     flat-panels: root.flat-panels;
                     set-flat-panels(v) => { root.set-flat-panels(v); }
-                    wallpaper-gap-dim <=> root.wallpaper-gap-dim;
+                    opaque-popups <=> root.opaque-popups;
+                    set-opaque-popups(v) => { root.opaque-popups = v; root.persist-opaque-popups(v); }
                     current-wallpaper: root.current-wallpaper;
                     custom-wallpaper-name: root.custom-wallpaper-name;
                     wsl-profiles: root.wsl-profiles;
@@ -6285,7 +6288,6 @@ export component AppWindow inherits Window {
                     remove-credential(id) => { root.remove-credential(id); }
                     pick-credential-key => { root.pick-credential-key(); }
                     persist-wallpaper-overlay(v) => { root.persist-wallpaper-overlay(v); }
-                    persist-wallpaper-gap-dim(v) => { root.persist-wallpaper-gap-dim(v); }
                 }
             }
             Rectangle {

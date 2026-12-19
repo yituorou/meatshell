@@ -442,6 +442,9 @@ pub(super) fn wire_layout_prefs(ctx: &WinCtx) {
         store,
         handles,
         window,
+        proc_win,
+        sys_win,
+        editor_win,
         pending_window_size_restore,
         ..
     } = ctx;
@@ -516,7 +519,7 @@ pub(super) fn wire_layout_prefs(ctx: &WinCtx) {
         window.set_sidebar_collapsed(sidebar_collapsed);
         window.set_wallpaper_overlay(s.wallpaper_overlay());
         window.set_flat_panels(s.flat_panels());
-        window.set_wallpaper_gap_dim(s.wallpaper_gap_dim());
+        window.set_opaque_popups(s.opaque_popups());
         window.set_update_check_enabled(s.update_check_enabled()); // #184
         if collapse_sftp {
             window.set_sftp_collapsed(true);
@@ -615,11 +618,29 @@ pub(super) fn wire_layout_prefs(ctx: &WinCtx) {
         });
     }
     {
+        let weak = window.as_weak();
         let store = store.clone();
+        let (proc, sys, editor) = (proc_win.as_weak(), sys_win.as_weak(), editor_win.as_weak());
         window.on_persist_wallpaper_overlay(move |v| {
-            let mut s = store.borrow_mut();
-            s.set_wallpaper_overlay(v);
-            let _ = s.save();
+            {
+                let mut s = store.borrow_mut();
+                s.set_wallpaper_overlay(v);
+                let _ = s.save();
+            }
+            // The main window already has the new value through its two-way
+            // binding; mirror it into the detached windows so every page and
+            // window follows the one transparency setting.
+            if let Some(w) = weak.upgrade() {
+                if let Some(p) = proc.upgrade() {
+                    super::resource_ui::sync_proc_theme(&w, &p);
+                }
+                if let Some(s) = sys.upgrade() {
+                    super::resource_ui::sync_system_info_theme(&w, &s);
+                }
+                if let Some(e) = editor.upgrade() {
+                    super::resource_ui::sync_editor_theme(&w, &e);
+                }
+            }
         });
     }
     {
@@ -640,11 +661,27 @@ pub(super) fn wire_layout_prefs(ctx: &WinCtx) {
         });
     }
     {
+        let weak = window.as_weak();
         let store = store.clone();
-        window.on_persist_wallpaper_gap_dim(move |v| {
-            let mut s = store.borrow_mut();
-            s.set_wallpaper_gap_dim(v);
-            let _ = s.save();
+        let (proc, sys, editor) = (proc_win.as_weak(), sys_win.as_weak(), editor_win.as_weak());
+        window.on_persist_opaque_popups(move |on| {
+            {
+                let mut s = store.borrow_mut();
+                s.set_opaque_popups(on);
+                let _ = s.save();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_opaque_popups(on);
+                if let Some(p) = proc.upgrade() {
+                    p.set_opaque_popups(on);
+                }
+                if let Some(s) = sys.upgrade() {
+                    s.set_opaque_popups(on);
+                }
+                if let Some(e) = editor.upgrade() {
+                    e.set_opaque_popups(on);
+                }
+            }
         });
     }
     {

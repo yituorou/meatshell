@@ -1015,10 +1015,10 @@ component LocalPane inherits Rectangle {
                     for entry[i] in root.entries : Rectangle {
                         height: 24px;
                         background: entry.selected
-                            ? #4a90e235
+                            ? Theme.select-wash(0.21)
                             : (i == root.selected-row
-                                ? #4a90e240
-                                : (row-ta.has-hover ? #4a90e225
+                                ? Theme.select-wash(0.25)
+                                : (row-ta.has-hover ? Theme.select-wash(0.14)
                                    : (mod(i, 2) == 0 ? transparent : #ffffff08)));
 
                         row-ta := TouchArea {
@@ -2385,7 +2385,7 @@ export component SftpPanel inherits Rectangle {
                             background: node-ta.has-hover
                                 ? Theme.bg-hover
                                 : (node.path == root.current-path
-                                    ? #4a90e230
+                                    ? Theme.select-wash(0.19)
                                     : (mod(i, 2) == 0 ? transparent : #ffffff08));
 
                             node-ta := TouchArea {
@@ -3029,13 +3029,13 @@ export component SftpPanel inherits Rectangle {
                                 height: 24px;
                                 // The folder a dragged row would move into (#611).
                                 background: i == root.drop-into-row
-                                    ? #4a90e266
+                                    ? Theme.accent.with-alpha(0.40)
                                     : (entry.selected
-                                        ? #4a90e235
+                                        ? Theme.select-wash(0.21)
                                         : (i == root.selected-row
-                                            ? #4a90e240
+                                            ? Theme.select-wash(0.25)
                                             : (row-ta.has-hover
-                                                ? #4a90e225
+                                                ? Theme.select-wash(0.14)
                                                 : (mod(i, 2) == 0 ? transparent : #ffffff08))));
 
                                 row-ta := TouchArea {
@@ -3381,7 +3381,7 @@ export component SftpPanel inherits Rectangle {
                                 // itself (#531). Both paths ask for confirmation.
                                 SftpMenuItem {
                                     label: root.menu-on-selection ? @tr("Delete checked items") : @tr("Delete");
-                                    tint: #d86c6c;
+                                    tint: Theme.danger;
                                     enabled: root.menu-target != "";
                                     clicked => {
                                         if (root.menu-on-selection) {
@@ -3656,11 +3656,11 @@ export component SftpPanel inherits Rectangle {
                     for tun in root.tunnels : Rectangle {
                         height: 34px;
                         border-radius: Theme.radius-sm;
-                        background: tunnel-row-ta.has-hover ? Theme.bg-hover : Theme.bg-root.with-alpha(0.42);
+                        background: tunnel-row-ta.has-hover ? Theme.bg-hover : Theme.bg-root;
                         tunnel-row-ta := TouchArea {}
                         HorizontalLayout {
                             padding-left: 8px; padding-right: 8px; spacing: 8px;
-                            Text { text: tun.active ? "●" : "○"; color: tun.active ? #28c76f : Theme.text-muted; width: 14px; font-size: Theme.fs-sm; vertical-alignment: center; horizontal-alignment: center; }
+                            Text { text: tun.active ? "●" : "○"; color: tun.active ? Theme.success : Theme.text-muted; width: 14px; font-size: Theme.fs-sm; vertical-alignment: center; horizontal-alignment: center; }
                             Text { text: tun.kind == "dynamic" ? "-D" : (tun.kind == "remote" ? "-R" : "-L"); color: Theme.text-muted; width: 28px; font-size: Theme.fs-sm; vertical-alignment: center; horizontal-alignment: center; }
                             Text { text: tun.name; color: Theme.text-primary; width: 120px; font-size: Theme.fs-sm; overflow: elide; vertical-alignment: center; }
                             Text { text: tun.bind + (tun.target != "" ? " → " + tun.target : ""); color: Theme.text-secondary; horizontal-stretch: 1; font-size: Theme.fs-xs; overflow: elide; vertical-alignment: center; }
