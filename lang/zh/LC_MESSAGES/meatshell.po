@@ -375,6 +375,24 @@ msgstr "发送"
 msgid "No quick commands yet"
 msgstr "暂无快捷命令"
 
+msgid "Command parameters"
+msgstr "命令参数"
+
+msgid "Fill the fields the command asks for; a blank field stays as written."
+msgstr "填写命令需要的参数；留空的字段保持原样。"
+
+msgid "Value"
+msgstr "值"
+
+msgid "Up"
+msgstr "上一级"
+
+msgid "Use this folder"
+msgstr "使用此文件夹"
+
+msgid "Loading..."
+msgstr "加载中..."
+
 msgid "Group (optional)"
 msgstr "分组（可选）"
 

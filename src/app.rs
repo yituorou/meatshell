@@ -11,6 +11,7 @@ mod auth_prompt;
 mod aux_windows;
 mod backup;
 mod color_theme;
+mod command_template;
 mod completion;
 mod credentials;
 mod terminal_scheme;
@@ -74,6 +75,7 @@ mod window_events;
 
 use self::auth_dialogs::*;
 use self::aux_windows::*;
+use self::command_template::*;
 use self::completion::*;
 use self::dock_stacks::*;
 use self::editor_host::*;
