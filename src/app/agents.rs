@@ -464,6 +464,32 @@ pub(super) fn wire_agent_launchers(
             registry.broadcast_config_changed();
         });
     }
+    // Settings › AI agents shows the folders the launch popup recorded and can
+    // prune them; the popup reads the same store, so both sides stay in sync.
+    {
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_remove_agent_folder_record(move |id, dir| {
+            {
+                let mut s = store.borrow_mut();
+                s.remove_agent_directory(&id, &dir);
+                let _ = s.save();
+            }
+            registry.broadcast_config_changed();
+        });
+    }
+    {
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_clear_agent_folder_records(move |id| {
+            {
+                let mut s = store.borrow_mut();
+                s.clear_agent_directories(&id);
+                let _ = s.save();
+            }
+            registry.broadcast_config_changed();
+        });
+    }
     // A custom agent added or removed in any window reaches every window via
     // the config broadcast, whose listener (listen_for_config_changes) calls
     // refresh-agent-launchers. The registry keeps one listener per window, so
@@ -521,6 +547,24 @@ fn refresh(
         })
         .collect();
     w.set_custom_agents(slint::ModelRc::new(slint::VecModel::from(custom)));
+    let folder_records: Vec<super::AgentFolderRecordInfo> = store
+        .agent_folder_records()
+        .into_iter()
+        .map(|(id, dirs)| super::AgentFolderRecordInfo {
+            name: agent_name(&store, &id)
+                .unwrap_or_else(|| id.trim_start_matches("agent:").to_string())
+                .into(),
+            id: id.into(),
+            directories: slint::ModelRc::new(slint::VecModel::from(
+                dirs.into_iter()
+                    .map(slint::SharedString::from)
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    w.set_agent_folder_records(slint::ModelRc::new(slint::VecModel::from(
+        folder_records,
+    )));
     w.set_agent_directory(store.agent_directory().into());
     // Detected and user-defined local shells (#533, #538) live in the same
     // launch menu / Quick connect lists, so refresh them on the same signal.

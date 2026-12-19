@@ -35,12 +35,12 @@ import { SystemInfoWindow, SysInfoRow, SysMetricRow, SysNetRow } from "system_in
 import { EditorWindow } from "editor_window.slint";
 import { EditorPane, EditorFindResult, EditorDoc } from "editor_pane.slint";
 import { RdpView, RdpTabState } from "rdp_view.slint";
-import { InterfacePanel, OutputRuleItem, WslProfileInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ColorThemeItem, TermSchemeItem, SettingsHit } from "interface_panel.slint";
+import { InterfacePanel, OutputRuleItem, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ColorThemeItem, TermSchemeItem, SettingsHit } from "interface_panel.slint";
 // Re-export so `slint::include_modules!` generates the detached Rust window types.
 export { ProcWindow, SystemInfoWindow, EditorWindow }
 import { ComboBox, SpinBox, LineEdit, Button, ScrollView, CheckBox, Palette } from "std-widgets.slint";
 
-export { SessionInfo, LaunchItem, SessionDraft, JumpHop, TabInfo, SftpEntry, SftpTreeNode, TunnelInfo, QuickCmd, PortFwd, WslProfileInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ThemePalette, ColorThemeItem, TermColors, TermSchemeItem, SettingsHit, SftpPathSuggestion, SftpPathSuggestions }
+export { SessionInfo, LaunchItem, SessionDraft, JumpHop, TabInfo, SftpEntry, SftpTreeNode, TunnelInfo, QuickCmd, PortFwd, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ThemePalette, ColorThemeItem, TermColors, TermSchemeItem, SettingsHit, SftpPathSuggestion, SftpPathSuggestions }
 
 // --- TerminalState ---------------------------------------------------------
 // Per-terminal view-model exposed to Rust. A TabInfo has the metadata; the
@@ -1211,6 +1211,8 @@ export component AppWindow inherits Window {
     in property <[CustomAgentInfo]> custom-agents;
     // Settings → AI agents: the folder every launcher starts in (#629).
     in property <string> agent-directory;
+    // Folders the working-folder popup recorded per agent.
+    in property <[AgentFolderRecordInfo]> agent-folder-records;
     in-out property <string> agent-new-name;
     in-out property <string> agent-new-command;
     in-out property <string> agent-new-directory;
@@ -1219,6 +1221,8 @@ export component AppWindow inherits Window {
     callback pick-agent-directory();
     callback pick-agent-default-directory();
     callback clear-agent-default-directory();
+    callback remove-agent-folder-record(string, string);
+    callback clear-agent-folder-records(string);
     // Settings → Local shells (#533, #538): detected + user-defined shells.
     in property <[CustomShellInfo]> custom-shells;
     in property <string> detected-shells;
@@ -6155,6 +6159,7 @@ export component AppWindow inherits Window {
                     start-page: root.interface-start-page;
                     custom-agents: root.custom-agents;
                     agent-directory: root.agent-directory;
+                    agent-folder-records: root.agent-folder-records;
                     agent-new-name <=> root.agent-new-name;
                     agent-new-command <=> root.agent-new-command;
                     agent-new-directory <=> root.agent-new-directory;
@@ -6266,6 +6271,8 @@ export component AppWindow inherits Window {
                     pick-agent-directory => { root.pick-agent-directory(); }
                     pick-agent-default-directory => { root.pick-agent-default-directory(); }
                     clear-agent-default-directory => { root.clear-agent-default-directory(); }
+                    remove-agent-folder-record(id, dir) => { root.remove-agent-folder-record(id, dir); }
+                    clear-agent-folder-records(id) => { root.clear-agent-folder-records(id); }
                     add-custom-shell(name, program, args, directory) => { root.add-custom-shell(name, program, args, directory); }
                     remove-custom-shell(id) => { root.remove-custom-shell(id); }
                     pick-shell-program => { root.pick-shell-program(); }

@@ -1362,6 +1362,7 @@ pub(super) fn wire_session_callbacks(
     {
         let weak = window.as_weak();
         let store = store.clone();
+        let registry = registry.clone();
         let pending = pending_agent.clone();
         let approved = approved_dir.clone();
         window.on_agent_dir_confirm(move || {
@@ -1374,10 +1375,15 @@ pub(super) fn wire_session_callbacks(
             w.set_agent_dir_open(false);
             // Only a real folder is worth remembering: an empty path means the
             // user's home, which is what a shell opens in anyway.
-            if !dir.trim().is_empty() {
+            let recorded = !dir.trim().is_empty();
+            if recorded {
                 let mut s = store.borrow_mut();
                 s.record_agent_directory(&id, &dir);
                 let _ = s.save();
+            }
+            // Settings › AI agents mirrors the popup's recorded folders.
+            if recorded {
+                registry.broadcast_config_changed();
             }
             *approved.borrow_mut() = Some((id.clone(), dir));
             w.invoke_connect_session(id.into());

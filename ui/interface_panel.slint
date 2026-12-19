@@ -257,6 +257,13 @@ component ModeChip inherits Rectangle {
     }
 }
 
+// Folders recorded for one agent launcher by the working-folder popup.
+export struct AgentFolderRecordInfo {
+    id: string,
+    name: string,
+    directories: [string],
+}
+
 // A user-defined agent launcher (#427).
 export struct CustomAgentInfo {
     id: string,
@@ -965,6 +972,9 @@ export component InterfacePanel inherits Rectangle {
     // Folder every agent launcher starts in (#629). Empty = the user's home,
     // which is what a shell opens in on its own.
     in property <string> agent-directory;
+    // Folders the launch popup recorded per agent; the same store feeds the
+    // popup, so pruning here updates the popup and vice versa.
+    in property <[AgentFolderRecordInfo]> agent-folder-records;
     in-out property <string> agent-new-name;
     in-out property <string> agent-new-command;
     in-out property <string> agent-new-directory;
@@ -1048,6 +1058,8 @@ export component InterfacePanel inherits Rectangle {
     callback pick-agent-directory();
     callback pick-agent-default-directory();
     callback clear-agent-default-directory();
+    callback remove-agent-folder-record(string /* id */, string /* directory */);
+    callback clear-agent-folder-records(string /* id */);
     callback add-custom-shell(string /* name */, string /* program */, string /* args */, string /* directory */);
     callback remove-custom-shell(string /* id */);
     callback pick-shell-program();
@@ -2851,6 +2863,59 @@ export component InterfacePanel inherits Rectangle {
                         text: root.lang-en ? "Use home" : "恢复默认";
                         clicked => { root.clear-agent-default-directory(); }
                     }
+                }
+                // Folders recorded by the working-folder popup, grouped per
+                // agent. The popup reads the same store, so the two views
+                // stay in sync: picking a folder there shows up here, and
+                // pruning a record here removes it from the popup's list.
+                if root.agent-folder-records.length > 0 : VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: root.lang-en ? "Folders recorded by the launch popup" : "启动弹窗记录的目录";
+                        color: Theme.text-secondary;
+                        font-size: 12px * Theme.panel-font;
+                    }
+                    for rec in root.agent-folder-records : VerticalLayout {
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: rec.name;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.panel-font;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            GhostButton {
+                                text: root.lang-en ? "Clear" : "清除记录";
+                                clicked => { root.clear-agent-folder-records(rec.id); }
+                            }
+                        }
+                        for dir in rec.directories : Rectangle {
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-root;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                spacing: 4px;
+                                Text {
+                                    text: dir;
+                                    color: Theme.text-primary;
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.fs-sm;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                GhostButton {
+                                    text: root.lang-en ? "Remove" : "移除";
+                                    clicked => { root.remove-agent-folder-record(rec.id, dir); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
                 LabeledInput {
