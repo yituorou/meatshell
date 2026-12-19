@@ -410,6 +410,14 @@ export component TerminalView inherits Rectangle {
     // Which edge of the terminal area the SFTP panel sits on: left|right|top|bottom.
     in-out property <string> sftp-dock: "bottom";
     property <bool> sftp-horizontal: root.sftp-dock == "left" || root.sftp-dock == "right";
+    // The folded SFTP strip is drawn by the window's resource strip (#616):
+    // reserve no space for it here and do not paint a second column.
+    in property <bool> sftp-external-strip: false;
+    // Expanded over the resource panel's collapsed column: the SFTP toolbar
+    // carries the button that re-opens the resource panel (#616).
+    in property <bool> show-resource-expand: false;
+    callback expand-resource();
+    property <bool> sftp-external: root.sftp-external-strip && root.sftp-horizontal && root.sftp-available;
     // Drag-to-dock snap state (mirrors the resource-panel docking in app.slint).
     property <bool> sftp-panel-dragging;
     property <float> sftp-drag-nx;
@@ -822,7 +830,7 @@ export component TerminalView inherits Rectangle {
         // Side-docked SFTP needs enough room for its compact action row and a
         // usable path field. Clamp legacy/saved widths below that floor instead
         // of letting Slint squeeze controls out of alignment.
-        property <length> sf-w: root.sftp-collapsed ? 36px
+        property <length> sf-w: root.sftp-collapsed ? (root.sftp-external ? 0px : 36px)
             : root.sftp-horizontal ? max(300px, root.sftp-panel-width)
             : root.sftp-panel-width;
         property <length> sf-h: root.sftp-collapsed ? 36px : root.sftp-panel-height;
@@ -2929,14 +2937,17 @@ export component TerminalView inherits Rectangle {
         }
 
         // --- SFTP panel — positioned on the docked edge ---------------------
-        if root.sftp-available : SftpPanel {
+        if root.sftp-available && !root.sftp-external : SftpPanel {
             x: root.sftp-dock == "right"  ? parent.width - parent.sf-w : 0px;
             y: root.sftp-dock == "bottom" ? parent.height - parent.sf-h : 0px;
             width:  root.sftp-horizontal ? parent.sf-w : parent.width;
             height: root.sftp-horizontal ? parent.height : parent.sf-h;
             show-tree: !root.sftp-horizontal;   // hide the tree when narrow (vertical)
+            side-docked: root.sftp-horizontal;  // left/right dock: compact icon upload style (#616)
             tree-width: root.sftp-tree-width;
             window-width: root.window-width;
+            show-resource-expand: root.show-resource-expand;
+            expand-resource() => { root.expand-resource(); }
             persist-tree-width(width) => { root.persist-sftp-tree-width(width); }
             show-type: root.sftp-show-type;
             show-size: root.sftp-show-size;
@@ -3112,7 +3123,7 @@ export component TerminalView inherits Rectangle {
 
         // Collapsed → a ToolStrip icon bar at the docked edge (M5), filling the
         // 36px slot the panel shrank to; click the icon to re-expand.
-        if root.sftp-collapsed : ToolStrip {
+        if root.sftp-collapsed && !root.sftp-external : ToolStrip {
             x: root.sftp-dock == "right"  ? parent.width - parent.sf-w : 0px;
             y: root.sftp-dock == "bottom" ? parent.height - parent.sf-h : 0px;
             width:  root.sftp-horizontal ? parent.sf-w : parent.width;
