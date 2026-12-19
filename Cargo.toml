@@ -225,15 +225,20 @@ hostname = "0.4.2"
 # The native backend is macOS/Linux only (see its README); on Windows the drive
 # needs a volume-root backend and the feature stays off for now.
 ironrdp-rdpdr = "0.9"
-# Patched copy (see vendor/RDPDR_PATCH.md): the unix backend only answered
-# `both` directory listings, so a drag-copy onto the shared drive was refused.
-ironrdp-rdpdr-native = { path = "vendor/ironrdp-rdpdr-native" }
 # The static-channel trait the RDPDR and rdpsnd processors are registered
 # through (`ClientConnector::with_static_channel`), and the `AsAny` bound that
 # trait carries.
 ironrdp-core = "0.3"
 ironrdp-svc = "0.10"
 ironrdp-cliprdr = "0.9.1"
+
+# The platform clipboard/drive backends are macOS/Linux only (see the native
+# crates' READMEs). Windows uses the system RDP client (mstsc) for these, so
+# keeping them as top-level deps trips `unused_dependencies` on Windows.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# Patched copy (see vendor/RDPDR_PATCH.md): the unix backend only answered
+# `both` directory listings, so a drag-copy onto the shared drive was refused.
+ironrdp-rdpdr-native = { path = "vendor/ironrdp-rdpdr-native" }
 ironrdp-cliprdr-native = "0.9.1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

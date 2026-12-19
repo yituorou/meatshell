@@ -35,6 +35,9 @@ use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy, CliprdrB
 /// The backend is built per `CLIPRDR` channel, and building it on the UI thread
 /// would hand the session thread an object whose platform half belongs to the
 /// main thread, so only the factory travels: the session builds its own backend.
+// The session thread reads both fields, but only on macOS/Linux — on Windows
+// `open()` always returns `None`, so the fields are never read there.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) struct Link {
     pub(crate) factory: Box<dyn CliprdrBackendFactory + Send>,
     pub(crate) messages: Receiver<ClipboardMessage>,
@@ -106,6 +109,7 @@ impl Bridge {
     /// Each connection gets its own channel: the receiver is owned by the
     /// session thread that drains it, and a reconnect must not inherit the old
     /// one, so the proxy's sender is swapped for the new pair.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_variables))]
     pub(crate) fn link(&self) -> Option<Link> {
         let (sender, messages) = mpsc::channel();
         match self.route.lock() {
