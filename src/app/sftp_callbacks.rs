@@ -673,6 +673,62 @@ pub(super) fn wire_sftp_callbacks(
     let remote_clip: Rc<std::cell::RefCell<Option<RemoteClip>>> =
         Rc::new(std::cell::RefCell::new(None));
 
+    // Command-bar remote path picker (#251): browse the session's folders and
+    // insert a path into the command input. All state lives on the tab row.
+    {
+        let sftp_handles = sftp_handles.clone();
+        let weak = window.as_weak();
+        window.on_pick_remote_path(move |tab_id: SharedString| {
+            let Some(w) = weak.upgrade() else { return };
+            let start = picker_start_dir(&w, tab_id.as_str());
+            load_picker_dir(&w, &sftp_handles, tab_id.as_str(), &start);
+        });
+    }
+    {
+        let sftp_handles = sftp_handles.clone();
+        let weak = window.as_weak();
+        window.on_pick_remote_entry(
+            move |tab_id: SharedString, path: SharedString, is_dir: bool| {
+                let Some(w) = weak.upgrade() else { return };
+                let tab_id = tab_id.to_string();
+                if is_dir {
+                    let target = if path == ".." {
+                        let current = picker_current_dir(&w, &tab_id);
+                        parent_path(&current)
+                    } else {
+                        path.to_string()
+                    };
+                    load_picker_dir(&w, &sftp_handles, &tab_id, &target);
+                    return;
+                }
+                // A picked file (or "use this folder") goes into the command
+                // input; Rust cannot touch the TextInput, so the row carries the
+                // text and a sequence the view reacts to.
+                let terminals = w.get_terminals();
+                let Some(model) = terminals.as_any().downcast_ref::<VecModel<TerminalState>>()
+                else {
+                    return;
+                };
+                update_terminal_row(model, &tab_id, |row| {
+                    row.picker_insert = path.as_str().into();
+                    row.picker_insert_sequence += 1;
+                    row.picker_open = false;
+                });
+            },
+        );
+    }
+    {
+        let weak = window.as_weak();
+        window.on_close_picker(move |tab_id: SharedString| {
+            let Some(w) = weak.upgrade() else { return };
+            let terminals = w.get_terminals();
+            let Some(model) = terminals.as_any().downcast_ref::<VecModel<TerminalState>>() else {
+                return;
+            };
+            update_terminal_row(model, tab_id.as_str(), |row| row.picker_open = false);
+        });
+    }
+
     // Navigate to a remote path (or ".." to go up one level).
     {
         let sftp_handles = sftp_handles.clone();
@@ -1821,6 +1877,63 @@ pub(super) fn set_remote_filter(w: &AppWindow, tab_id: &str, text: &str) {
         row.sftp_all_entries = ModelRc::from(Rc::new(VecModel::from(all)));
         row.sftp_entries = ModelRc::from(Rc::new(VecModel::from(shown)));
         row.sftp_selected_count = 0;
+    });
+}
+
+/// One tab's row, cloned out of the terminals model (#251).
+fn picker_row(window: &AppWindow, tab_id: &str) -> Option<TerminalState> {
+    let terminals = window.get_terminals();
+    let model = terminals.as_any().downcast_ref::<VecModel<TerminalState>>()?;
+    (0..model.row_count())
+        .filter_map(|i| model.row_data(i))
+        .find(|row| row.id.as_str() == tab_id)
+}
+
+/// The folder the picker starts in: the remote cwd the session follows, or the
+/// filesystem root when nothing is known yet.
+fn picker_start_dir(window: &AppWindow, tab_id: &str) -> String {
+    picker_row(window, tab_id)
+        .map(|row| row.sftp_path.to_string())
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+fn picker_current_dir(window: &AppWindow, tab_id: &str) -> String {
+    picker_row(window, tab_id)
+        .map(|row| row.picker_path.to_string())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+/// Ask the SFTP worker for `path` and mark the picker as loading. Without a
+/// worker (local session, still connecting) the row explains itself instead.
+fn load_picker_dir(window: &AppWindow, handles: &SftpHandles, tab_id: &str, path: &str) {
+    let sent = handles
+        .lock()
+        .ok()
+        .and_then(|handles| {
+            handles
+                .get(tab_id)
+                .map(|handle| handle.peek_entries(path.to_string()))
+        })
+        .is_some();
+    let terminals = window.get_terminals();
+    let Some(model) = terminals.as_any().downcast_ref::<VecModel<TerminalState>>() else {
+        return;
+    };
+    update_terminal_row(model, tab_id, |row| {
+        row.picker_open = true;
+        row.picker_path = path.into();
+        row.picker_entries = ModelRc::from(Rc::new(VecModel::<SftpEntry>::default()));
+        row.picker_loading = sent;
+        row.picker_message = if sent {
+            "".into()
+        } else {
+            t(
+                "远端文件服务尚未就绪",
+                "The remote file service is not ready yet",
+            )
+            .into()
+        };
     });
 }
 

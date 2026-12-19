@@ -282,13 +282,94 @@ pub(super) fn panel_extent(window: &AppWindow, kind: &str) -> f32 {
     }
 }
 
+/// The active terminal tab's SFTP availability and collapse state.
+fn active_sftp_state(window: &AppWindow) -> Option<(bool, bool)> {
+    let active = window.get_active_tab_id();
+    if active.is_empty() || active.as_str() == "welcome" {
+        return None;
+    }
+    let terms = window.get_terminals();
+    for i in 0..terms.row_count() {
+        let row = terms.row_data(i)?;
+        if row.id.as_str() == active.as_str() {
+            return Some((row.sftp_available, row.sftp_collapsed));
+        }
+    }
+    None
+}
+
+/// When the resource panel is collapsed on the same side the SFTP panel is
+/// docked, the two share one edge column (#616): the SFTP panel takes over the
+/// resource panel's slot while expanded, and while folded its icon joins the
+/// resource strip instead of opening a second 36px column inside the terminal.
+/// Returns the shared edge and whether the SFTP panel is folded. `None` means
+/// the ordinary nested layout applies.
+pub(super) fn sftp_merge_state(window: &AppWindow) -> Option<(&'static str, bool)> {
+    if window.get_zen_mode() || window.get_term_fullscreen() {
+        return None;
+    }
+    sftp_merge_decision(
+        window.get_sidebar_collapsed(),
+        window.get_sftp_dock().as_str(),
+        window.get_sidebar_dock().as_str(),
+        window.get_welcome_as_sidebar(),
+        window.get_welcome_sidebar_dock().as_str(),
+        window.get_quick_panel_open(),
+        window.get_quick_panel_collapsed(),
+        window.get_quick_panel_dock().as_str(),
+        active_sftp_state(window),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sftp_merge_decision(
+    sidebar_collapsed: bool,
+    sftp_dock: &str,
+    sidebar_dock: &str,
+    welcome_as_sidebar: bool,
+    welcome_dock: &str,
+    quick_open: bool,
+    quick_collapsed: bool,
+    quick_dock: &str,
+    active_sftp: Option<(bool, bool)>,
+) -> Option<(&'static str, bool)> {
+    if !sidebar_collapsed {
+        return None;
+    }
+    let edge: &'static str = match sftp_dock {
+        "left" => "left",
+        "right" => "right",
+        _ => return None,
+    };
+    if sidebar_dock != edge {
+        return None;
+    }
+    // Only take over a strip that belongs to the resource panel alone: the
+    // welcome/sidebar merge and a folded quick panel keep their own logic.
+    if welcome_as_sidebar && welcome_dock == edge {
+        return None;
+    }
+    if quick_open && quick_collapsed && quick_dock == edge {
+        return None;
+    }
+    let (available, collapsed) = active_sftp?;
+    if !available {
+        return None;
+    }
+    Some((edge, collapsed))
+}
+
 /// Whether the edge shows a 36px collapsed-panel ToolStrip band: any panel
 /// whose folded form docks there (welcome counts only in sidebar mode, where
 /// its strip actually renders). Multiple folded panels on one edge merge
 /// into a single band, hence the boolean.
 pub(super) fn strip_on_edge(window: &AppWindow, edge: &str) -> bool {
     let docks = |s: slint::SharedString| s.as_str() == edge;
-    (window.get_sidebar_collapsed() && docks(window.get_sidebar_dock()))
+    // While an expanded SFTP panel has taken over the collapsed resource
+    // panel's column (#616), that 36px band is gone — the panel itself covers
+    // the edge, so the central area must expand to the window edge.
+    let sftp_took_over = matches!(sftp_merge_state(window), Some((e, false)) if e == edge);
+    (window.get_sidebar_collapsed() && docks(window.get_sidebar_dock()) && !sftp_took_over)
         || (window.get_welcome_as_sidebar()
             && window.get_welcome_collapsed()
             && docks(window.get_welcome_sidebar_dock()))
@@ -349,6 +430,8 @@ pub(super) fn refresh_dock_inner(
     // Zen mode (and terminal fullscreen, #495) hides every docked panel and
     // the terminal fills the window.
     if panels_hidden(&w) {
+        w.set_sftp_merged(false);
+        w.set_sftp_merged_expanded(false);
         panels_model.set_vec(Vec::new());
         dividers_model.set_vec(Vec::new());
         w.set_dock_central_x(0.0);
@@ -358,6 +441,9 @@ pub(super) fn refresh_dock_inner(
         set_central_insets(&w, [0.0; 4]);
         return;
     }
+    let merge = sftp_merge_state(&w);
+    w.set_sftp_merged(merge.is_some());
+    w.set_sftp_merged_expanded(matches!(merge, Some((_, false))));
     let saved = dock_stacks.borrow().clone();
     let geom = {
         let mut cur = dock_stacks.borrow_mut();
@@ -439,7 +525,13 @@ pub(super) fn refresh_dock_inner(
     w.set_dock_central_y(geom.central.y);
     w.set_dock_central_w(geom.central.w);
     w.set_dock_central_h(geom.central.h);
-    let edges: Vec<&str> = geom.panels.iter().map(|p| p.edge).collect();
+    let mut edges: Vec<&str> = geom.panels.iter().map(|p| p.edge).collect();
+    // An expanded SFTP panel standing in the resource panel's column draws its
+    // own edge like a docked panel, so the card sits flush there rather than
+    // leaving the window-edge gap (#616).
+    if let Some((edge, false)) = merge {
+        edges.push(edge);
+    }
     // The three appearance skins are flush layouts (see Theme.card-gap), so the
     // central card has to sit flush too — otherwise Rust and Slint disagree by
     // 10px on every edge and the terminal hit-test drifts off the painted card.
@@ -547,8 +639,14 @@ pub(super) fn wire_pane_sftp_and_font_zoom(
     // longer bleeds onto the rest) (#v0.5).
     {
         let terminals_model = terminals_model.clone();
+        let weak = window.as_weak();
         window.on_set_pane_sftp_collapsed(move |tab_id: SharedString, v: bool| {
             update_terminal_row(&terminals_model, &tab_id, |r| r.sftp_collapsed = v);
+            // Folding/unfolding may merge the SFTP strip with the collapsed
+            // resource panel or hand the edge column over (#616).
+            if let Some(w) = weak.upgrade() {
+                w.invoke_dock_layout_changed();
+            }
         });
     }
     {
@@ -669,5 +767,48 @@ mod central_card_tests {
         assert_eq!(central_insets(&[], true), [0.0; 4]);
         assert_eq!(central_insets(&["left", "right"], true), [0.0; 4]);
         assert_eq!(central_insets(&["top", "bottom"], true), [0.0; 4]);
+    }
+}
+
+#[cfg(test)]
+mod sftp_merge_tests {
+    use super::sftp_merge_decision;
+
+    fn decide(
+        dock: &str,
+        sidebar_collapsed: bool,
+        edge: &str,
+        sftp: Option<(bool, bool)>,
+    ) -> Option<(&'static str, bool)> {
+        sftp_merge_decision(sidebar_collapsed, dock, edge, false, "left", false, false, "right", sftp)
+    }
+
+    #[test]
+    fn an_expanded_sftp_panel_takes_over_the_collapsed_resource_column() {
+        assert_eq!(
+            decide("left", true, "left", Some((true, false))),
+            Some(("left", false))
+        );
+        assert_eq!(
+            decide("right", true, "right", Some((true, false))),
+            Some(("right", false))
+        );
+    }
+
+    #[test]
+    fn a_folded_sftp_panel_rides_in_the_resource_strip() {
+        assert_eq!(
+            decide("left", true, "left", Some((true, true))),
+            Some(("left", true))
+        );
+    }
+
+    #[test]
+    fn no_merge_without_sftp_or_on_another_edge_or_with_the_resource_panel_open() {
+        assert_eq!(decide("left", true, "left", Some((false, true))), None);
+        assert_eq!(decide("left", true, "left", None), None);
+        assert_eq!(decide("right", true, "left", Some((true, false))), None);
+        assert_eq!(decide("bottom", true, "left", Some((true, false))), None);
+        assert_eq!(decide("left", false, "left", Some((true, false))), None);
     }
 }

@@ -71,8 +71,15 @@ fn bind_cancellations(ui: &AppWindow, calls: Rc<RefCell<Vec<&'static str>>>, win
         count.borrow_mut().push("host-key");
         resolve_front_hostkey(&weak.upgrade().unwrap(), window_id, false);
     });
+    let count = calls.clone();
     ui.on_paste_confirm_cancelled(move || {
-        calls.borrow_mut().push("paste");
+        count.borrow_mut().push("paste");
+    });
+    let weak = ui.as_weak();
+    let count = calls.clone();
+    ui.on_cancel_command_params(move || {
+        count.borrow_mut().push("command-params");
+        weak.upgrade().unwrap().set_param_prompt_open(false);
     });
     let weak = ui.as_weak();
     ui.on_agent_dir_cancel(move || {
@@ -189,6 +196,11 @@ fn every_app_modal_cancels_after_keyboard_navigation() {
                 AppWindow::get_paste_confirm_open,
             ),
             (
+                "command-params",
+                AppWindow::set_param_prompt_open,
+                AppWindow::get_param_prompt_open,
+            ),
+            (
                 "host-key",
                 AppWindow::set_hostkey_prompt_open,
                 AppWindow::get_hostkey_prompt_open,
@@ -247,7 +259,7 @@ fn every_app_modal_cancels_after_keyboard_navigation() {
                 "{name}: reverse navigation escaped the modal"
             );
         }
-        for expected in ["session", "host-key", "credentials", "mfa", "paste"] {
+        for expected in ["session", "host-key", "credentials", "mfa", "paste", "command-params"] {
             assert_eq!(calls.borrow().iter().filter(|&&s| s == expected).count(), 2);
         }
     })

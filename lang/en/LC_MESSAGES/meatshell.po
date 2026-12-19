@@ -375,6 +375,24 @@ msgstr "Send"
 msgid "No quick commands yet"
 msgstr "No quick commands yet"
 
+msgid "Command parameters"
+msgstr "Command parameters"
+
+msgid "Fill the fields the command asks for; a blank field stays as written."
+msgstr "Fill the fields the command asks for; a blank field stays as written."
+
+msgid "Value"
+msgstr "Value"
+
+msgid "Up"
+msgstr "Up"
+
+msgid "Use this folder"
+msgstr "Use this folder"
+
+msgid "Loading..."
+msgstr "Loading..."
+
 msgid "Group (optional)"
 msgstr "Group (optional)"
 

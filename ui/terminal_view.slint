@@ -410,6 +410,14 @@ export component TerminalView inherits Rectangle {
     // Which edge of the terminal area the SFTP panel sits on: left|right|top|bottom.
     in-out property <string> sftp-dock: "bottom";
     property <bool> sftp-horizontal: root.sftp-dock == "left" || root.sftp-dock == "right";
+    // The folded SFTP strip is drawn by the window's resource strip (#616):
+    // reserve no space for it here and do not paint a second column.
+    in property <bool> sftp-external-strip: false;
+    // Expanded over the resource panel's collapsed column: the SFTP toolbar
+    // carries the button that re-opens the resource panel (#616).
+    in property <bool> show-resource-expand: false;
+    callback expand-resource();
+    property <bool> sftp-external: root.sftp-external-strip && root.sftp-horizontal && root.sftp-available;
     // Drag-to-dock snap state (mirrors the resource-panel docking in app.slint).
     property <bool> sftp-panel-dragging;
     property <float> sftp-drag-nx;
@@ -453,6 +461,18 @@ export component TerminalView inherits Rectangle {
     // Enter runs history-view[history-selected].
     property <int> history-selected: 0;
     callback run-command(string /* cmd */, bool /* to-all */);
+    // Remote path picker (#251): browse the session's folders and insert a path
+    // into the command input.
+    in property <bool> picker-open: false;
+    in property <string> picker-path;
+    in property <[SftpEntry]> picker-entries;
+    in property <bool> picker-loading;
+    in property <string> picker-message;
+    in property <string> picker-insert;
+    in property <int> picker-insert-sequence;
+    callback pick-remote-path();
+    callback pick-remote-entry(string /* path */, bool /* is-dir */);
+    callback close-picker();
     callback manage-quick-commands();          // open the add/edit/delete dialog
     callback quick-dock-drag-move(length, length);
     callback quick-dock-drag-end();
@@ -631,6 +651,17 @@ export component TerminalView inherits Rectangle {
         }
     }
 
+    // A picked remote path lands in the command input; the sequence makes one
+    // pick one insertion even when the same path is chosen twice (#251).
+    changed picker-insert-sequence => {
+        if (root.picker-insert != "") {
+            cmd-input.text = cmd-input.text == ""
+                ? root.picker-insert
+                : cmd-input.text + " " + root.picker-insert;
+            cmd-input.focus();
+        }
+    }
+
     changed focus-sequence => {
         if (root.active) {
             root.focus-pending = true;
@@ -799,7 +830,7 @@ export component TerminalView inherits Rectangle {
         // Side-docked SFTP needs enough room for its compact action row and a
         // usable path field. Clamp legacy/saved widths below that floor instead
         // of letting Slint squeeze controls out of alignment.
-        property <length> sf-w: root.sftp-collapsed ? 36px
+        property <length> sf-w: root.sftp-collapsed ? (root.sftp-external ? 0px : 36px)
             : root.sftp-horizontal ? max(300px, root.sftp-panel-width)
             : root.sftp-panel-width;
         property <length> sf-h: root.sftp-collapsed ? 36px : root.sftp-panel-height;
@@ -1960,9 +1991,13 @@ export component TerminalView inherits Rectangle {
 
             // Outside-click backdrop: covers the terminal above so clicking
             // anywhere out of an open popup dismisses it.
-            if root.quick-open || root.history-open : TouchArea {
+            if root.quick-open || root.history-open || root.picker-open : TouchArea {
                 x: 0; y: -2000px; width: parent.width; height: 2000px;
-                clicked => { root.quick-open = false; root.history-open = false; }
+                clicked => {
+                    root.quick-open = false;
+                    root.history-open = false;
+                    if (root.picker-open) { root.close-picker(); }
+                }
             }
 
             HorizontalLayout {
@@ -2182,6 +2217,24 @@ export component TerminalView inherits Rectangle {
                            font-size: Theme.fs-md; horizontal-alignment: center; vertical-alignment: center; }
                 }
 
+                // Remote path picker (#251): insert a path from the session's
+                // folders into the command input.
+                Rectangle {
+                    width: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: pick-ta.has-hover || root.picker-open ? Theme.bg-hover : Theme.bg-elevated;
+                    pick-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.quick-open = false;
+                            root.history-open = false;
+                            root.pick-remote-path();
+                        }
+                    }
+                    Text { text: "\u{E2C7}"; font-family: "Material Icons"; color: Theme.text-secondary;
+                           font-size: Theme.fs-md; horizontal-alignment: center; vertical-alignment: center; }
+                }
+
                 // Send-to-all toggle.
                 Rectangle {
                     width: all-row.preferred-width + 14px;
@@ -2219,6 +2272,142 @@ export component TerminalView inherits Rectangle {
                         alignment: center;
                         Text { text: @tr("Send"); color: #ffffff; font-size: Theme.fs-sm;
                                vertical-alignment: center; }
+                    }
+                }
+            }
+
+            // --- Remote path picker (opens upward) (#251) --------------------
+            if root.picker-open : Rectangle {
+                x: 8px;
+                width: 420px;
+                height: min(320px, picker-body.preferred-height + 8px);
+                y: -self.height - 2px;
+                background: Theme.popup-bg;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: #00000070;
+                TouchArea {}  // swallow clicks
+                picker-body := VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    // Header: current folder, up one level, use it, close.
+                    HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        Text {
+                            text: root.picker-path;
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-xs;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle {
+                            width: pick-up-row.preferred-width + 12px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-up-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-up-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.pick-remote-entry("..", true); }
+                            }
+                            pick-up-row := Text {
+                                text: @tr("Up");
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            width: pick-use-row.preferred-width + 12px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-use-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-use-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.pick-remote-entry(root.picker-path, false); }
+                            }
+                            pick-use-row := Text {
+                                text: @tr("Use this folder");
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            width: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-close-ta.has-hover ? Theme.bg-hover : transparent;
+                            pick-close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close-picker(); }
+                            }
+                            Text {
+                                text: "\u{E5CD}";
+                                font-family: "Material Icons";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-sm;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if root.picker-loading : Text {
+                        text: @tr("Loading...");
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        height: 28px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    if !root.picker-loading && root.picker-message != "" : Text {
+                        text: root.picker-message;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-xs;
+                        height: 28px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.picker-entries.length > 0 : Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, picker-list.preferred-height);
+                        picker-list := VerticalLayout {
+                            alignment: start;
+                            for entry in root.picker-entries : Rectangle {
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: picker-row-ta.has-hover ? Theme.bg-hover : transparent;
+                                picker-row-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-remote-entry(entry.full-path, entry.is-dir); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: entry.is-dir ? "\u{E2C7}" : "\u{E8A5}";
+                                        font-family: "Material Icons";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: entry.is-dir ? entry.name + "/" : entry.name;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2750,14 +2939,17 @@ export component TerminalView inherits Rectangle {
         }
 
         // --- SFTP panel — positioned on the docked edge ---------------------
-        if root.sftp-available : SftpPanel {
+        if root.sftp-available && !root.sftp-external : SftpPanel {
             x: root.sftp-dock == "right"  ? parent.width - parent.sf-w : 0px;
             y: root.sftp-dock == "bottom" ? parent.height - parent.sf-h : 0px;
             width:  root.sftp-horizontal ? parent.sf-w : parent.width;
             height: root.sftp-horizontal ? parent.height : parent.sf-h;
             show-tree: !root.sftp-horizontal;   // hide the tree when narrow (vertical)
+            side-docked: root.sftp-horizontal;  // left/right dock: compact icon upload style (#616)
             tree-width: root.sftp-tree-width;
             window-width: root.window-width;
+            show-resource-expand: root.show-resource-expand;
+            expand-resource() => { root.expand-resource(); }
             persist-tree-width(width) => { root.persist-sftp-tree-width(width); }
             show-type: root.sftp-show-type;
             show-size: root.sftp-show-size;
@@ -2933,7 +3125,7 @@ export component TerminalView inherits Rectangle {
 
         // Collapsed → a ToolStrip icon bar at the docked edge (M5), filling the
         // 36px slot the panel shrank to; click the icon to re-expand.
-        if root.sftp-collapsed : ToolStrip {
+        if root.sftp-collapsed && !root.sftp-external : ToolStrip {
             x: root.sftp-dock == "right"  ? parent.width - parent.sf-w : 0px;
             y: root.sftp-dock == "bottom" ? parent.height - parent.sf-h : 0px;
             width:  root.sftp-horizontal ? parent.sf-w : parent.width;

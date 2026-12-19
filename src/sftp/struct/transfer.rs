@@ -18,6 +18,9 @@ pub enum SftpCommand {
     /// `ListDir` this does not navigate the panel, change its status or touch
     /// the directory tree.
     PeekDir(String),
+    /// List a directory for the command bar's path picker (#251): folders and
+    /// files, in display order, without touching the SFTP panel or its tree.
+    PeekEntries(String),
     /// Fill owner/group names after the initial listing is already visible.
     EnrichEntries { path: String, entries: Vec<crate::ssh::RemoteEntry> },
     /// Refresh button: re-list the directory *and* re-sync the whole expanded
