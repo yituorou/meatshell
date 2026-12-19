@@ -651,12 +651,12 @@ pub(crate) const ANSI16_LIGHT: [(u8, u8, u8); 16] = [
     (0x0e, 0x72, 0x5c), // 6  cyan         → darker teal
     (0x3a, 0x3a, 0x3c), // 7  white        → dark grey (was 0xe5e5e5, near-invisible)
     (0x55, 0x55, 0x55), // 8  bright black
-    (0xe7, 0x4c, 0x3c), // 9  bright red
-    (0x27, 0xae, 0x60), // 10 bright green
-    (0xd4, 0xac, 0x0d), // 11 bright yellow
-    (0x2e, 0x86, 0xc1), // 12 bright blue
-    (0x9b, 0x59, 0xb6), // 13 bright magenta
-    (0x1a, 0xbc, 0x9c), // 14 bright cyan
+    (0xb3, 0x26, 0x1e), // 9  bright red     → deeper red
+    (0x1a, 0x7f, 0x37), // 10 bright green   → dark green
+    (0x7a, 0x5c, 0x00), // 11 bright yellow  → dark amber
+    (0x1a, 0x5f, 0xa8), // 12 bright blue    → deep blue
+    (0x7b, 0x1f, 0xa2), // 13 bright magenta → deep purple
+    (0x0e, 0x72, 0x5c), // 14 bright cyan    → dark teal
     (0x2c, 0x2c, 0x2e), // 15 bright white → dark (was 0xffffff, near-invisible)
 ];
 
@@ -1049,5 +1049,33 @@ mod scheme_colour_tests {
         let (text, _) =
             vt_span_colors_with(vt100::Color::Idx(7), vt100::Color::Default, false, false, false, None);
         assert_eq!(rgb(text), ANSI16_LIGHT[7]);
+    }
+
+    /// Output highlights are painted with the bright ANSI slots (9-14) as
+    /// text. On the light terminal background those used to be the bright
+    /// dark-mode hues (yellow #d4ac0d, cyan #1abc9c) at ~2:1 contrast; the
+    /// light palette now carries darker variants that stay readable, while the
+    /// dark palette keeps its bright ones.
+    #[test]
+    fn bright_highlight_colours_have_contrast_in_light_mode() {
+        let lum = |(r, g, b): (u8, u8, u8)| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+        };
+        let bg = lum((0xfa, 0xfa, 0xfa));
+        for slot in 9..=14 {
+            let ratio = (bg + 0.05) / (lum(ANSI16_LIGHT[slot]) + 0.05);
+            assert!(
+                ratio >= 4.5,
+                "light ANSI slot {slot} is only {ratio:.2}:1 on the light background"
+            );
+            assert_ne!(
+                ANSI16_LIGHT[slot], ANSI16_DARK[slot],
+                "slot {slot} should follow the light/dark mode"
+            );
+        }
     }
 }

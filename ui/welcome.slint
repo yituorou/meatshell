@@ -309,7 +309,7 @@ component SessionRow inherits Rectangle {
                 if !root.system-row : Rectangle {
                     height: 28px;
                     border-radius: Theme.radius-sm;
-                    background: del-ta.has-hover ? #cc333320 : transparent;
+                    background: del-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                     del-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.remove(); }
@@ -317,8 +317,8 @@ component SessionRow inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 10px;
                         spacing: 8px;
-                        Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                        Text { text: @tr("Delete"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                        Text { text: @tr("Delete"); color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
                     }
                 }
 
@@ -899,17 +899,22 @@ export component Welcome inherits Rectangle {
                                         horizontal-alignment: left;
                                         overflow: elide;
                                     }
-                                    // Session count pill.
+                                    // Session count pill. Uses the text colour for
+                                    // both the pill wash and its numeral: with a
+                                    // wallpaper `bg-root` is transparent, which
+                                    // left the old pill invisible and the count
+                                    // faint on the group band (#sidebar-count).
                                     if session.group-count > 0 : Rectangle {
                                         y: (parent.height - self.height) / 2;
                                         height: 16px;
                                         width: max(18px, count-txt.preferred-width + 10px);
                                         border-radius: 8px;
-                                        background: Theme.bg-root.with-alpha(0.7);
+                                        background: Theme.text-primary.with-alpha(0.10);
                                         count-txt := Text {
                                             text: session.group-count;
-                                            color: Theme.text-secondary;
+                                            color: Theme.text-primary;
                                             font-size: Theme.fs-xs;
+                                            font-weight: 600;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }
@@ -981,12 +986,12 @@ export component Welcome inherits Rectangle {
                                         if session.group-count == 0 : Rectangle {
                                             height: 28px;
                                             border-radius: Theme.radius-sm;
-                                            background: dg-ta.has-hover ? #cc333320 : transparent;
+                                            background: dg-ta.has-hover ? Theme.danger.with-alpha(0.16) : transparent;
                                             dg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-group(session.group); } }
                                             HorizontalLayout {
                                                 padding-left: 10px; spacing: 8px;
-                                                Text { text: "\u{E872}"; font-family: "Material Icons"; color: #cc3333; font-size: Theme.fs-sm; vertical-alignment: center; }
-                                                Text { text: @tr("Delete group"); color: #cc3333; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
+                                                Text { text: "\u{E872}"; font-family: "Material Icons"; color: Theme.danger; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                Text { text: @tr("Delete group"); color: Theme.danger; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
                                             }
                                         }
                                         // New subgroup inside this folder (#590). Not for

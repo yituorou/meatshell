@@ -33,7 +33,9 @@ component InfoCard inherits Rectangle {
     border-radius: Theme.radius-md;
     border-width: 1px;
     border-color: Theme.border-subtle;
-    background: Theme.bg-panel.with-alpha(0.88);
+    // Same background layer as every other page: transparent over a wallpaper
+    // (the shared wash shows through), the normal panel surface otherwise.
+    background: Theme.bg-panel;
     clip: true;
 }
 
@@ -57,7 +59,7 @@ component PairGrid inherits InfoCard {
         spacing: 0;
         Rectangle {
             height: 42px;
-            background: Theme.bg-elevated.with-alpha(0.48);
+            background: Theme.bg-elevated;
             Text {
                 text: root.title;
                 color: Theme.text-primary;
@@ -115,7 +117,7 @@ component TableCard inherits InfoCard {
         spacing: 0;
         Rectangle {
             height: 42px;
-            background: Theme.bg-elevated.with-alpha(0.48);
+            background: Theme.bg-elevated;
             Text {
                 text: root.title;
                 color: Theme.text-primary;
@@ -127,7 +129,7 @@ component TableCard inherits InfoCard {
         }
         Rectangle {
             height: max(30px, h1.preferred-height, h2.preferred-height, h3.preferred-height, h4.preferred-height, h5.preferred-height);
-            background: Theme.bg-root.with-alpha(0.28);
+            background: Theme.bg-root;
             h1 := CellText { text: root.h1; muted: true; x: 14px; width: (parent.width - 28px - 48px) * root.c1w; height: parent.height; }
             h2 := CellText { text: root.h2; muted: true; x: 14px + (parent.width - 28px - 48px) * root.c1w + 12px; width: (parent.width - 28px - 48px) * root.c2w; height: parent.height; }
             h3 := CellText { text: root.h3; muted: true; x: 14px + (parent.width - 28px - 48px) * (root.c1w + root.c2w) + 24px; width: (parent.width - 28px - 48px) * root.c3w; height: parent.height; }
@@ -175,6 +177,10 @@ export component SystemInfoWindow inherits Window {
     in-out property <image> wallpaper-blurred <=> Theme.wallpaper-blurred;
     in-out property <bool> wallpaper-frost <=> Theme.wallpaper-frost;
     in-out property <bool> wallpaper-active <=> Theme.wallpaper-active;
+    // The shared background opacity (same value as the main window) so this
+    // window's pages follow the one "Wallpaper transparency" setting.
+    in-out property <float> wallpaper-overlay <=> Theme.panel-alpha;
+    in-out property <bool> opaque-popups <=> Theme.opaque-popups;
     in-out property <color> wp-accent <=> Theme.wp-accent;
     in-out property <color> wp-tint <=> Theme.wp-tint;
     in-out property <ThemePalette> theme-palette-dark <=> Theme.palette-dark;
@@ -243,7 +249,7 @@ export component SystemInfoWindow inherits Window {
         height: parent.height;
         background: Theme.frost-wash;
     }
-    Rectangle { width: parent.width; height: parent.height; background: Theme.bg-root.with-alpha(0.92); }
+    Rectangle { width: parent.width; height: parent.height; background: Theme.bg-root; }
 
     ModalScope {
         width: parent.width;

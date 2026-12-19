@@ -153,7 +153,7 @@ component SchemeRow inherits Rectangle {
     border-radius: 6px;
     border-width: root.current ? 1px : 0px;
     border-color: Theme.accent;
-    background: root.current ? Theme.accent.with-alpha(0.10) : (ta.has-hover ? Theme.bg-hover : transparent);
+    background: root.current ? Theme.select-wash(0.10) : (ta.has-hover ? Theme.bg-hover : transparent);
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -242,7 +242,7 @@ component ModeChip inherits Rectangle {
     border-radius: 6px;
     border-width: 1px;
     border-color: root.selected ? Theme.accent : Theme.border-subtle;
-    background: root.selected ? Theme.accent.with-alpha(0.12) : (ta.has-hover ? Theme.bg-hover : transparent);
+    background: root.selected ? Theme.select-wash(0.12) : (ta.has-hover ? Theme.bg-hover : transparent);
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     chip-row := HorizontalLayout {
         padding-left: 10px;
@@ -255,6 +255,13 @@ component ModeChip inherits Rectangle {
         Text { text: "· " + root.value; font-size: 12px * Theme.panel-font; color: Theme.text-muted;
                vertical-alignment: center; overflow: elide; max-width: 150px; }
     }
+}
+
+// Folders recorded for one agent launcher by the working-folder popup.
+export struct AgentFolderRecordInfo {
+    id: string,
+    name: string,
+    directories: [string],
 }
 
 // A user-defined agent launcher (#427).
@@ -292,7 +299,7 @@ component AuthChoice inherits Rectangle {
     border-radius: 6px;
     border-width: 1px;
     border-color: root.selected ? Theme.accent : Theme.border-subtle;
-    background: root.selected ? Theme.accent.with-alpha(0.12) : (auth-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
+    background: root.selected ? Theme.select-wash(0.12) : (auth-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated);
     auth-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     Text {
         text: root.label;
@@ -370,7 +377,7 @@ component SettingRow inherits Rectangle {
         width: parent.width + 16px;
         height: parent.height;
         border-radius: 6px;
-        background: root.search-hit ? Theme.accent.with-alpha(0.16) : transparent;
+        background: root.search-hit ? Theme.select-wash(0.16) : transparent;
         animate background { duration: 250ms; }
     }
     Timer {
@@ -903,9 +910,12 @@ export component InterfacePanel inherits Rectangle {
     in property <string> mcp-config-json;
     callback copy-text(string);
     property <bool> mcp-json-copied: false;
-    in-out property <float> wallpaper-overlay;   // frosted-panel opacity 0.30-1.00
-    in-out property <float> wallpaper-gap-dim;   // transparency-mode gap dimming 0-0.8
-    callback persist-wallpaper-gap-dim(float);
+    // Background opacity shared by every page/window (0 = wallpaper fully
+    // visible, 1 = fully covered); the slider below shows it as transparency.
+    in-out property <float> wallpaper-overlay;
+    // Pin dialogs/menus/editors to an opaque surface over a wallpaper.
+    in-out property <bool> opaque-popups;
+    callback set-opaque-popups(bool);
     // Panel layout style: false = rounded floating cards with gaps, true =
     // square flush panels divided by 1px lines.
     in property <bool> flat-panels;
@@ -983,6 +993,9 @@ export component InterfacePanel inherits Rectangle {
     // Folder every agent launcher starts in (#629). Empty = the user's home,
     // which is what a shell opens in on its own.
     in property <string> agent-directory;
+    // Folders the launch popup recorded per agent; the same store feeds the
+    // popup, so pruning here updates the popup and vice versa.
+    in property <[AgentFolderRecordInfo]> agent-folder-records;
     in-out property <string> agent-new-name;
     in-out property <string> agent-new-command;
     in-out property <string> agent-new-directory;
@@ -1074,6 +1087,8 @@ export component InterfacePanel inherits Rectangle {
     callback pick-agent-directory();
     callback pick-agent-default-directory();
     callback clear-agent-default-directory();
+    callback remove-agent-folder-record(string /* id */, string /* directory */);
+    callback clear-agent-folder-records(string /* id */);
     callback add-custom-shell(string /* name */, string /* program */, string /* args */, string /* directory */);
     callback remove-custom-shell(string /* id */);
     callback pick-shell-program();
@@ -1725,7 +1740,7 @@ export component InterfacePanel inherits Rectangle {
                             background: rule.color == "yellow" ? Theme.warning
                                 : rule.color == "green" ? Theme.success
                                 : rule.color == "cyan" ? Theme.accent
-                                : rule.color == "magenta" ? #d670d6
+                                : rule.color == "magenta" ? Theme.magenta
                                 : rule.color == "gray" ? Theme.text-muted
                                 : Theme.danger;
                             vertical-stretch: 0;
@@ -2190,16 +2205,15 @@ export component InterfacePanel inherits Rectangle {
                 SettingRow {
                     label: root.lang-en ? "Wallpaper transparency" : "壁纸遮罩透明度";
                     desc: root.lang-en
-                        ? "How much the wallpaper shows through panels and the terminal (no effect without a wallpaper)."
-                        : "壁纸透过面板 / 终端背景的程度,越往右越透;没设壁纸时不生效。";
+                        ? "One setting for the whole UI: how much of the wallpaper shows through every page and window (main panels, terminal, SFTP, settings, system info, processes, editor). No effect without a wallpaper."
+                        : "全局统一设置：壁纸透过所有页面 / 窗口（主面板、终端、SFTP、设置页、系统信息、进程、编辑器）的程度，壁纸透出的强弱处处一致；没设壁纸时不生效。";
                     show-divider: false;
                     HorizontalLayout {
                         spacing: 8px;
                         Slider {
                             width: 150px;
                             minimum: 0;
-                            // Up to 70% transparency (overlay floor 0.30).
-                            maximum: 70;
+                            maximum: 100;
                             value: (1.0 - root.wallpaper-overlay) * 100;
                             changed(v) => { root.wallpaper-overlay = 1.0 - v / 100; }
                             released(v) => { root.persist-wallpaper-overlay(1.0 - v / 100); }
@@ -2213,31 +2227,15 @@ export component InterfacePanel inherits Rectangle {
                         }
                     }
                 }
-                // The backdrop layer slider only applies in transparency mode
-                // (frosted glass has its own fixed wash), so hide it there.
-                if !root.wallpaper-frost : SettingRow {
-                    label: root.lang-en ? "Backdrop layer opacity" : "底层遮罩不透明度";
+                SettingRow {
+                    label: root.lang-en ? "Opaque dialogs & menus" : "弹窗与菜单保持不透明";
                     desc: root.lang-en
-                        ? "A layer in the theme's background color under all panels, covering the whole window. Raise it to tone down a wallpaper that clashes with the theme (e.g. a light wallpaper in dark mode)."
-                        : "在所有面板下方铺一层与主题背景同色的遮罩，覆盖整个窗口。调高可压住与主题不搭的壁纸（如深色模式下的浅色壁纸）。";
+                        ? "Dialogs, menus, dropdowns and editors follow the wallpaper transparency above, but always keep a readable glass base. Turn this on to make them fully solid if the wallpaper still makes their text hard to read."
+                        : "弹窗、菜单、下拉框和编辑器默认跟随上面的壁纸透明度，但始终保留一层可读的玻璃底色；若壁纸仍让文字难以辨认，可开启此项让它们完全实色。";
                     show-divider: false;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Slider {
-                            width: 150px;
-                            minimum: 0;
-                            maximum: 80;
-                            value: root.wallpaper-gap-dim * 100;
-                            changed(v) => { root.wallpaper-gap-dim = v / 100; }
-                            released(v) => { root.persist-wallpaper-gap-dim(v / 100); }
-                        }
-                        Text {
-                            text: "\{round(root.wallpaper-gap-dim * 100)}%";
-                            color: Theme.text-secondary;
-                            font-size: 12px * Theme.panel-font;
-                            vertical-alignment: center;
-                            width: 34px;
-                        }
+                    Switch {
+                        on: root.opaque-popups;
+                        toggled(v) => { root.set-opaque-popups(v); }
                     }
                 }
             }
@@ -2882,6 +2880,59 @@ export component InterfacePanel inherits Rectangle {
                         text: root.lang-en ? "Use home" : "恢复默认";
                         clicked => { root.clear-agent-default-directory(); }
                     }
+                }
+                // Folders recorded by the working-folder popup, grouped per
+                // agent. The popup reads the same store, so the two views
+                // stay in sync: picking a folder there shows up here, and
+                // pruning a record here removes it from the popup's list.
+                if root.agent-folder-records.length > 0 : VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: root.lang-en ? "Folders recorded by the launch popup" : "启动弹窗记录的目录";
+                        color: Theme.text-secondary;
+                        font-size: 12px * Theme.panel-font;
+                    }
+                    for rec in root.agent-folder-records : VerticalLayout {
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: rec.name;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.panel-font;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            GhostButton {
+                                text: root.lang-en ? "Clear" : "清除记录";
+                                clicked => { root.clear-agent-folder-records(rec.id); }
+                            }
+                        }
+                        for dir in rec.directories : Rectangle {
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-root;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                spacing: 4px;
+                                Text {
+                                    text: dir;
+                                    color: Theme.text-primary;
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.fs-sm;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                GhostButton {
+                                    text: root.lang-en ? "Remove" : "移除";
+                                    clicked => { root.remove-agent-folder-record(rec.id, dir); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
                 LabeledInput {
@@ -3574,7 +3625,7 @@ export component InterfacePanel inherits Rectangle {
                 }
                 Text {
                     text: root.update-status;
-                    color: root.update-error ? #e57373 : Theme.text-muted;
+                    color: root.update-error ? Theme.danger : Theme.text-muted;
                     font-size: Theme.fs-sm;
                     wrap: word-wrap;
                 }
@@ -3690,16 +3741,16 @@ export component InterfacePanel inherits Rectangle {
                             }
                             if mirror.fastest : Text {
                                 text: "最快";
-                                color: #4caf50;
+                                color: Theme.success;
                                 font-size: Theme.fs-xs;
                                 vertical-alignment: center;
                             }
                             Text {
                                 min-width: 64px;
                                 text: mirror.ping;
-                                color: mirror.level == 1 ? #4caf50
-                                     : mirror.level == 2 ? #e0a040
-                                     : mirror.level >= 3 ? #e57373
+                                color: mirror.level == 1 ? Theme.success
+                                     : mirror.level == 2 ? Theme.warning
+                                     : mirror.level >= 3 ? Theme.danger
                                      : Theme.text-muted;
                                 font-size: Theme.fs-sm;
                                 horizontal-alignment: right;
@@ -3719,7 +3770,7 @@ export component InterfacePanel inherits Rectangle {
                                 Text {
                                     text: "\u{E5CD}";   // close
                                     font-family: "Material Icons";
-                                    color: mirror-del-ta.has-hover ? #e57373 : Theme.text-muted;
+                                    color: mirror-del-ta.has-hover ? Theme.danger : Theme.text-muted;
                                     font-size: Theme.fs-sm;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -3738,7 +3789,7 @@ export component InterfacePanel inherits Rectangle {
                     }
                     if root.update-mirror-error != "" : Text {
                         text: root.update-mirror-error;
-                        color: #e57373;
+                        color: Theme.danger;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }

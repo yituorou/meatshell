@@ -171,6 +171,35 @@ fn agent_spec(id: &str) -> Option<&'static AgentSpec> {
     AGENTS.iter().find(|spec| spec.key == key)
 }
 
+/// Whether `id` launches a detected agent (not a user-defined one). Those
+/// clicks ask for the working folder first; custom agents keep their own
+/// configured folder and the local shells open in their fixed place.
+pub(super) fn is_detected_agent(id: &str) -> bool {
+    id.starts_with(AGENT_ID_PREFIX) && !id.starts_with(CUSTOM_ID_PREFIX)
+}
+
+/// Fill a window's working-folder picker for the detected agent `id` and open
+/// it. `history` is that agent's recent folders, newest first; the preselected
+/// folder is the last one used, else the Settings → AI agents default, else the
+/// home folder (an empty path).
+pub(super) fn open_directory_picker(w: &super::AppWindow, store: &ConfigStore, id: &str) {
+    let history = store.agent_directories(id);
+    let current = history
+        .first()
+        .map(String::as_str)
+        .unwrap_or_else(|| store.agent_directory())
+        .to_string();
+    w.set_agent_dir_agent(agent_name(store, id).unwrap_or_default().into());
+    w.set_agent_dir_history(slint::ModelRc::new(slint::VecModel::from(
+        history
+            .iter()
+            .map(|dir| slint::SharedString::from(dir.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    w.set_agent_dir_current(current.into());
+    w.set_agent_dir_open(true);
+}
+
 /// Local shell session in the "agents" group that runs `command` (a command
 /// line in the hosting shell's syntax). `label` is the Quick connect subtitle.
 fn agent_shell_session(id: &str, name: &str, command: String, label: String) -> Session {
@@ -435,6 +464,32 @@ pub(super) fn wire_agent_launchers(
             registry.broadcast_config_changed();
         });
     }
+    // Settings › AI agents shows the folders the launch popup recorded and can
+    // prune them; the popup reads the same store, so both sides stay in sync.
+    {
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_remove_agent_folder_record(move |id, dir| {
+            {
+                let mut s = store.borrow_mut();
+                s.remove_agent_directory(&id, &dir);
+                let _ = s.save();
+            }
+            registry.broadcast_config_changed();
+        });
+    }
+    {
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_clear_agent_folder_records(move |id| {
+            {
+                let mut s = store.borrow_mut();
+                s.clear_agent_directories(&id);
+                let _ = s.save();
+            }
+            registry.broadcast_config_changed();
+        });
+    }
     // A custom agent added or removed in any window reaches every window via
     // the config broadcast, whose listener (listen_for_config_changes) calls
     // refresh-agent-launchers. The registry keeps one listener per window, so
@@ -492,6 +547,24 @@ fn refresh(
         })
         .collect();
     w.set_custom_agents(slint::ModelRc::new(slint::VecModel::from(custom)));
+    let folder_records: Vec<super::AgentFolderRecordInfo> = store
+        .agent_folder_records()
+        .into_iter()
+        .map(|(id, dirs)| super::AgentFolderRecordInfo {
+            name: agent_name(&store, &id)
+                .unwrap_or_else(|| id.trim_start_matches("agent:").to_string())
+                .into(),
+            id: id.into(),
+            directories: slint::ModelRc::new(slint::VecModel::from(
+                dirs.into_iter()
+                    .map(slint::SharedString::from)
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    w.set_agent_folder_records(slint::ModelRc::new(slint::VecModel::from(
+        folder_records,
+    )));
     w.set_agent_directory(store.agent_directory().into());
     // Detected and user-defined local shells (#533, #538) live in the same
     // launch menu / Quick connect lists, so refresh them on the same signal.
@@ -570,6 +643,17 @@ mod tests {
         assert!(agent_spec("agent:unknown").is_none());
         assert!(agent_spec("system:powershell").is_none());
         assert!(agent_spec("agent:custom:claude").is_none());
+    }
+
+    /// Only detected agents ask for a folder; custom agents keep their own and
+    /// the local shells open in their fixed place.
+    #[test]
+    fn only_detected_agents_prompt_for_a_working_folder() {
+        assert!(is_detected_agent("agent:claude"));
+        assert!(is_detected_agent("agent:cursor"));
+        assert!(!is_detected_agent("agent:custom:42"));
+        assert!(!is_detected_agent("system:shell"));
+        assert!(!is_detected_agent("saved-session"));
     }
 
     #[test]

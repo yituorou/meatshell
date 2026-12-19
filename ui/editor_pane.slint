@@ -104,7 +104,9 @@ export component EditorPane inherits Rectangle {
         }
     }
 
-    background: Theme.bg-root;
+    // Solid like dialogs/menus: text editing over a busy wallpaper needs a
+    // readable surface even when ordinary panels are translucent glass.
+    background: Theme.popup-bg;
 
     // Ctrl+S saves (and, for the detached window, Esc closes) while focus is
     // anywhere inside the editor. The scope never takes focus itself, so in

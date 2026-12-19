@@ -76,36 +76,38 @@ export global Theme {
 
     // --- Immersive wallpaper (set by Rust from the wallpaper module) -------
     // When a wallpaper is active the window paints `wallpaper` behind everything
-    // (see app.slint), panels/terminal frost over it, accent + surfaces shift
-    // toward the image's colours, and Rust sets `dark` from the image luminance.
+    // (see app.slint), the shared background wash sets how strongly it shows
+    // through, accent + surfaces shift toward the image's colours, and Rust sets
+    // `dark` from the image luminance.
     in-out property <image> wallpaper;
     in-out property <bool>  wallpaper-active: false;
     in-out property <color> wp-accent: #4a90e2;   // vivid accent from the image
     in-out property <color> wp-tint:   #808080;   // average colour, tints surfaces
     // Frosted glass: Rust bakes a small blurred copy of the wallpaper (Slint has
     // no runtime blur). With frost on, windows paint that copy instead of the
-    // sharp image, plus a wash matching light/dark mode, so the gaps between
-    // panels read as frosted glass rather than the raw (possibly bright) image.
+    // sharp image, so the wallpaper reads as frosted glass rather than the raw
+    // (possibly bright) image.
     in-out property <image> wallpaper-blurred;
     in-out property <bool>  wallpaper-frost: false;   // display mode: frosted glass vs transparency
     out property <bool> frost-active: root.wallpaper-active && root.wallpaper-frost
         && root.wallpaper-blurred.width > 0;
     out property <image> wallpaper-backdrop: root.frost-active ? root.wallpaper-blurred : root.wallpaper;
-    // Window backdrop layer: one full-window layer between the wallpaper and
-    // all panels, in the theme's own root colour (dark in dark mode, light in
-    // light mode), so e.g. a light wallpaper doesn't glare through a dark UI.
-    // Panels keep their own transparency on top of it.
-    // Frosted glass: fixed alpha 0x61 ≈ 38% dark / 0x73 ≈ 45% light over the
-    // blurred image. Transparency: `gap-dim` (user slider "Backdrop layer
-    // opacity", default 0.4) over the sharp image.
-    in-out property <float> gap-dim: 0.4;
+    // The one background layer of the whole UI: painted by every window (main,
+    // settings dialog, system-info / process / editor windows) directly above
+    // the wallpaper and below every panel. Ordinary surfaces stay transparent
+    // over it, so moving `panel-alpha` — the single "Wallpaper transparency"
+    // setting — changes how strongly the wallpaper shows through each page at
+    // once, instead of every page keeping its own opacity.
+    // Frosted glass tints the layer light/dark to match the theme; transparency
+    // mode uses the theme's root colour.
+    in-out property <float> panel-alpha: 0.4;
     out property <brush> frost-wash: !root.wallpaper-active ? transparent
-        : root.frost-active ? (root.dark ? #10131a61 : #f4f6fa73)
-        : root.p.bg-root.with-alpha(root.gap-dim);
-    // Frosted-panel opacity over a wallpaper (0.30–1.00). User-adjustable via the
-    // Interface › Wallpaper opacity slider; bg-root / term-bg derive from it so one
-    // control scales the whole wallpaper wash. Default 0.85 (15% transparency).
-    in-out property <float> panel-alpha: 0.85;
+        : root.frost-active ? (root.dark ? #10131a : #f4f6fa).with-alpha(root.panel-alpha)
+        : root.p.bg-root.with-alpha(root.panel-alpha);
+    // Dialogs, menus, dropdowns and editors follow that same transparency. This
+    // switch pins them to an opaque surface for readability when the wallpaper
+    // makes their text hard to read.
+    in-out property <bool> opaque-popups: false;
     // Panel layout style (Settings › Wallpaper & theme): rounded floating cards
     // separated by gaps (default), or square panels flush against each other and
     // divided by 1px lines. Rust persists the choice.
@@ -150,7 +152,11 @@ export global Theme {
     // terminal output and telemetry, never in chrome.
     out property <color> signal-trace:    #ff6b35;
     out property <color> signal-trace-hi: #ffb08a;
-    out property <color> signal-band-bg:  root.dark ? #0b0e12 : #f7f1e7;
+    // The Signal Room strip is chrome like the title bar: over a wallpaper it
+    // steps aside so the image reaches through it as it does everywhere else
+    // (#287). The trace and its hairline stay; only the solid fill goes.
+    out property <color> signal-band-bg:  root.wallpaper-active ? transparent
+        : (root.dark ? #0b0e12 : #f7f1e7);
     out property <color> signal-ok:       #79c9a4;
     out property <color> signal-steel:    #7c8fa6;
     // Aurora's three washes. Kept as tokens so the backdrop layer and any
@@ -236,7 +242,13 @@ export global Theme {
     // Signal Room is deliberately flat: #0a0c0f everywhere, one step lighter
     // for the rail/tab strip, one more for the active tab. Aurora is the only
     // one that stays translucent, because the washes have to read through it.
-    out property <brush> bg-root: root.skin-classic
+    // With a wallpaper every ordinary surface steps aside (transparent), so the
+    // whole window reads as one image behind the shared backdrop wash: panels,
+    // sidebars, tab and status strips, the command bar and the terminal all show
+    // the background to exactly the same degree. Dialogs, menus and editors
+    // follow the same transparency (popup-bg below) unless the readability
+    // switch pins them solid (#287).
+    out property <brush> bg-root: root.wallpaper-active ? transparent : root.skin-classic
         ? frost(base-bg-root, max(0.0, root.panel-alpha - 0.44))
         : root.skin-signal
         ? root.skin-root
@@ -248,7 +260,7 @@ export global Theme {
         : (root.dark
             ? @linear-gradient(180deg, #1c1f24 0%, #16181b 100%)
             : @linear-gradient(180deg, #fffefc 0%, #f6f4ef 100%));
-    out property <brush> bg-panel: root.skin-classic
+    out property <brush> bg-panel: root.wallpaper-active ? transparent : root.skin-classic
         ? frost(base-bg-panel, root.panel-alpha)
         : root.skin-signal
         ? root.skin-panel
@@ -261,52 +273,89 @@ export global Theme {
             // as skin-panel-top/skin-panel, so cards and the window agree.
             ? @linear-gradient(180deg, #23272d 0%, #1d2025 100%)
             : @linear-gradient(180deg, #f9f8f5 0%, #e4e2db 100%));
-    out property <brush> bg-panel-alt: root.skin-classic
+    out property <brush> bg-panel-alt: root.wallpaper-active ? transparent : root.skin-classic
         ? frost(base-bg-panel-alt, root.panel-alpha)
         : root.skin-aurora
         // A white veil reads as a step up on ink but disappears on the light
         // washes, so the inset surface flips its veil with the mode.
         ? (root.dark ? #ffffff0e : #0000000a)
         : skin-panel-alt;
-    out property <brush> bg-elevated: root.skin-classic
+    out property <brush> bg-elevated: root.wallpaper-active ? transparent : root.skin-classic
         ? frost(base-bg-elevated, root.panel-alpha)
         : root.skin-aurora
         ? skin-elevated.with-alpha(0.82)
         : skin-elevated;
-    out property <brush> bg-hover: root.skin-classic
+    // Hover/active layers over a wallpaper are translucent text-colour washes
+    // instead of opaque surface fills, so they keep the same see-through look
+    // as every other surface (#287 follow-up).
+    out property <brush> bg-hover: root.wallpaper-active
+        ? root.text-primary.with-alpha(root.dark ? 0.10 : 0.07)
+        : root.skin-classic
         ? frost(base-bg-hover, min(1.0, root.panel-alpha + 0.04))
         : skin-hover;
-    out property <brush> bg-active: root.skin-classic
+    out property <brush> bg-active: root.wallpaper-active
+        ? root.text-primary.with-alpha(root.dark ? 0.16 : 0.11)
+        : root.skin-classic
         ? frost(base-bg-active, min(1.0, root.panel-alpha + 0.08))
         : skin-active;
+    // Selection / current-row highlight. Over a wallpaper it becomes a wash of
+    // the current text colour (white on dark, black on light) so the highlight
+    // reads on any image; without one it keeps the accent tint, with the same
+    // alpha the caller passes. This is what makes highlighted rows/fonts adapt
+    // to dark and light mode in transparency mode instead of relying on a
+    // fixed accent tint that disappears into the wallpaper.
+    public pure function select-wash(alpha: float) -> brush {
+        return root.wallpaper-active
+            ? root.text-primary.with-alpha(alpha)
+            : root.accent.with-alpha(alpha);
+    }
+    // Terminal search-match blocks keep their warning hue, but the light mode
+    // uses a lower alpha so the dark amber stays a readable highlight rather
+    // than a muddy block over a bright wallpaper.
+    out property <brush> find-fill: root.wallpaper-active
+        ? root.warning.with-alpha(root.dark ? 0.55 : 0.42)
+        : root.warning.with-alpha(0.45);
+    out property <brush> find-current-fill: root.wallpaper-active
+        ? root.warning.with-alpha(root.dark ? 0.85 : 0.68)
+        : root.warning.with-alpha(0.85);
     // Floating cards (resource panel, Quick connect, quick commands, recent
     // connections). In dark mode the plain panel colour sits too close to the
     // window behind it to show the card's edge, so cards get a lighter slate
     // there; light mode already has the contrast and keeps bg-panel.
     in-out property <color> card-dark: #2D3440;
-    out property <brush> card-bg: root.skin-styled ? root.bg-panel
+    out property <brush> card-bg: root.wallpaper-active ? transparent
+        : root.skin-styled ? root.bg-panel
         : (root.dark ? frost(root.card-dark, root.panel-alpha) : root.bg-panel);
-    // Settings dialog: 20% less transparent than the other panels so its dense
-    // grey labels stay legible even at a low wallpaper overlay (user request).
-    out property <brush> bg-panel-strong: frost(base-bg-panel, min(1.0, root.panel-alpha + 0.20));
-    // Menus, editors and modal cards must stay readable independently of the
-    // wallpaper transparency selected for ordinary application panels (#287).
-    out property <brush> popup-bg: base-bg-panel;
-    out property <brush> popup-bg-alt: base-bg-panel-alt;
+    // Settings / floating cards and popups follow the unified transparency,
+    // but never drop below a readable glass floor: with a busy wallpaper a
+    // fully transparent dialog leaves grey labels floating on the image, so
+    // keep a mode-aware tint (dark mode needs a little more separation for its
+    // light text). The readability switch pins them fully opaque.
+    out property <float> dialog-glass: max(root.panel-alpha, root.dark ? 0.68 : 0.58);
+    out property <float> popup-glass: max(root.panel-alpha, root.dark ? 0.62 : 0.52);
+    out property <brush> bg-panel-strong: !root.wallpaper-active || root.opaque-popups
+        ? base-bg-panel : base-bg-panel.with-alpha(root.dialog-glass);
+    out property <brush> popup-bg: !root.wallpaper-active || root.opaque-popups
+        ? base-bg-panel : base-bg-panel.with-alpha(root.popup-glass);
+    out property <brush> popup-bg-alt: !root.wallpaper-active || root.opaque-popups
+        ? base-bg-panel-alt : base-bg-panel-alt.with-alpha(root.popup-glass);
 
     // Active terminal tab: with wallpaper, pull from the image's average colour
     // so the strip feels immersed; without wallpaper, make the active tab one
     // clear step darker/lighter than the surrounding tab bar (#200).
     // Styled skins drop the boxed look for a surface + a 2px light beneath the
     // label (see tabs.slint), so the fill here only sets the tint.
-    out property <brush> tab-active-bg: root.skin-signal ? skin-panel-alt
+    // Over a wallpaper the active tab is a faint translucent tint in every
+    // skin, styled ones included: their opaque surface fill would leave a
+    // solid cream/white pill standing on top of the image (#287).
+    out property <brush> tab-active-bg: root.wallpaper-active
+        ? (root.dark ? #ffffff12 : #0000000d)
+        : root.skin-signal ? skin-panel-alt
         : root.skin-aurora ? (root.dark ? #ffffff12 : #0000000d)
         : root.skin-chrome ? (root.dark ? #2b3138 : #ffffff)
         : (root.immersive-active
             ? root.wp-tint.mix(root.wp-accent, 0.68).with-alpha(min(1.0, root.panel-alpha + 0.10))
-            : (root.wallpaper-active
-                ? root.p.tab-active-bg.with-alpha(min(1.0, root.panel-alpha + 0.10))
-                : root.p.tab-active-bg));
+            : root.p.tab-active-bg);
     out property <brush> tab-active-border: root.skin-styled ? root.accent
         : (root.immersive-active
             ? root.wp-accent.with-alpha(0.72)
@@ -358,13 +407,24 @@ export global Theme {
     out property <color> accent-color: root.immersive-active && !root.skin-styled
         ? root.wp-accent : root.p.accent;
 
-    out property <brush> success: dark ? #4ec9b0 : #34c759;
-    out property <brush> warning: dark ? #e2a84a : #ff9f0a;
-    out property <brush> danger:  dark ? #e25c5c : #ff3b30;
+    // Semantic text/highlight colours. The light-mode values are darker than
+    // the usual iOS greens/oranges/reds because these are also painted as text
+    // on near-white panels (output highlights, status labels, delete actions):
+    // #34c759 / #ff9f0a on #fafafa sit below 2.5:1 contrast, while the darker
+    // variants below clear 4.5:1 for body text. Dark mode keeps the brighter
+    // values that read on charcoal.
+    out property <brush> success: dark ? #4ec9b0 : #1a7f37;
+    out property <brush> warning: dark ? #e2a84a : #9a5b00;
+    out property <brush> danger:  dark ? #e25c5c : #c62828;
+    out property <brush> magenta: dark ? #d670d6 : #8e24aa;
 
     // Terminal uses its own background so it stays readable regardless of
-    // what the shell / remote app outputs via ANSI colour codes. With a
-    // wallpaper it frosts (kept neutral, not tinted) so text stays legible.
+    // what the shell / remote app outputs via ANSI colour codes. Over a
+    // wallpaper (classic skin) it now steps aside completely: default-background
+    // cells are transparent already (see `vt_bg_to_slint`), and the shared
+    // backdrop wash keeps text legible, so the terminal shows the image exactly
+    // like the gaps around it. A styled skin or a custom terminal scheme keeps
+    // its own fill.
     // A terminal colour scheme replaces the background, text, cursor and
     // selection colours for its mode.
     in-out property <TermColors> term-colors-dark: {
@@ -375,11 +435,23 @@ export global Theme {
     };
     property <TermColors> tc: root.dark ? root.term-colors-dark : root.term-colors-light;
     property <color> base-term-bg: root.tc.custom ? root.tc.bg : root.p.term-bg;
-    out property <brush> term-bg: root.skin-styled ? base-term-bg
-        : (root.wallpaper-active ? base-term-bg.with-alpha(max(0.0, root.panel-alpha - 0.14)) : base-term-bg);
+    // With a wallpaper the terminal paints no fill of its own — for the classic
+    // skin and for the styled ones alike. Every skin now lets the image through
+    // its panels; an opaque terminal would leave the largest surface in the
+    // window as the one place the background never shows. Cells with a default
+    // background are transparent already (see `vt_bg_to_slint`), and the shared
+    // backdrop wash keeps the text legible. Without a wallpaper the terminal
+    // keeps its scheme background.
+    out property <brush> term-bg: root.wallpaper-active
+        ? base-term-bg.with-alpha(0.0) : base-term-bg;
     out property <brush> term-fg: root.tc.fg;
     out property <color> term-cursor: root.tc.cursor;
-    out property <brush> term-selection: root.tc.custom ? root.tc.selection : root.accent.with-alpha(0.40);
+    out property <brush> term-selection: root.tc.custom ? root.tc.selection
+        : root.wallpaper-active
+        // Over a wallpaper an accent block fights the image; a mode-aware text
+        // wash keeps the selected cells visible in both dark and light mode.
+        ? root.text-primary.with-alpha(root.dark ? 0.28 : 0.18)
+        : root.accent.with-alpha(0.40);
 
     // True on macOS (set by Rust). App shortcuts use Cmd (⌘) here instead of
     // Ctrl, so the physical Ctrl key stays free for the shell (^C/^X…) (#158).
