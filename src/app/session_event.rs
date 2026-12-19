@@ -323,6 +323,33 @@ pub(super) fn apply_session_event_to_window(
             // Path completion: only the popup changes; the panel stays put.
             update_terminal(&|t| apply_remote_peek(t, &path, &names));
         }
+        SessionEvent::SftpPickerEntries { path, entries } => {
+            // Command-bar path picker (#251): only the picker's own state
+            // changes. A stale answer for a folder the user already left is
+            // dropped rather than replacing the folder now on screen.
+            let rows: Vec<SftpEntry> = entries
+                .iter()
+                .map(|e| SftpEntry {
+                    name: e.name.clone().into(),
+                    full_path: e.full_path.clone().into(),
+                    is_dir: e.is_dir,
+                    ..Default::default()
+                })
+                .collect();
+            let model = ModelRc::from(std::rc::Rc::new(VecModel::from(rows)));
+            update_terminal(&|t| {
+                if t.picker_path.as_str() != path.as_str() {
+                    return;
+                }
+                t.picker_entries = model.clone();
+                t.picker_loading = false;
+                t.picker_message = if model.row_count() == 0 {
+                    crate::i18n::t("空文件夹", "Empty folder").into()
+                } else {
+                    "".into()
+                };
+            });
+        }
         SessionEvent::SftpStatus(msg) => {
             update_terminal(&|t| t.sftp_status = msg.clone().into());
         }

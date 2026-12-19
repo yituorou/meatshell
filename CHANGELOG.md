@@ -5,6 +5,11 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **快捷命令可以带参数了（#251）。** 命令里写 `#{名称}` 就是一个待填参数：`tail -f /var/log/#{service}.log` 在运行时先弹出参数窗，填好 `service` 再发送；同一个参数出现多次只问一次，留空的字段保持 `#{名称}` 原样，不会悄悄变成空串。命令框、历史记录和"发送到全部"走同一条执行路径，所以带参数的模板在哪都能用。`${HOME}`、`awk '{print $1}'` 这类 shell/awk 花括号不会被误认成参数。
+- **命令框里可以直接挑远端路径（#251）。** 命令栏新增文件夹按钮，打开后可浏览当前会话的远端目录：点文件夹进入、点文件把完整路径插到命令输入框，也可以"使用此文件夹"插入当前目录。选择器复用 SFTP 通道读取目录，但不会移动、刷新或改动文件面板和左侧目录树。SFTP 还没连上时会直接说明原因。
+- **Quick commands can take parameters (#251).** `#{name}` in a saved command is a field to fill: `tail -f /var/log/#{service}.log` opens a small dialog, asks for `service`, then sends the resolved command. A repeated name is asked once, and a blank field keeps the `#{name}` text instead of silently becoming empty. The command bar, the history and "All sessions" share the same path, so templates work everywhere. Shell and awk braces such as `${HOME}` and `awk '{print $1}'` are not mistaken for parameters.
+- **Pick a remote path right from the command bar (#251).** A folder button opens a browser for the session's remote folders: clicking a folder descends into it, clicking a file inserts its full path into the command input, and "Use this folder" inserts the current one. The picker reads folders over the SFTP channel without moving, refreshing or otherwise touching the file panel or its tree, and says so when SFTP is not connected yet.
+
 - **明确 Windows 最低版本（#639）。** Windows 8.1 / Server 2012 R2 双击会提示「无法定位程序输入点 SystemParametersInfoForDpi」：该 API 是 Windows 10 1607 才引入的，GUI 依赖栈（winit / Slint）启动时就要用到，项目代码无法绕过。README 现已写明需要 Windows 10（1607）或更高（含 Server 2016+），MSI 安装器也会在安装前检测系统版本并给出说明，不再让用户装完才发现打不开。
 - **Windows minimum version is now stated (#639).** On Windows 8.1 / Server 2012 R2 the app fails at launch with "entry point not found: SystemParametersInfoForDpi" — that API arrived in Windows 10 1607 and the GUI stack (winit / Slint) imports it, so no project-level workaround exists. The README now states Windows 10 (1607)+ / Server 2016+, and the MSI installer checks the OS version up front instead of letting the install finish and the app fail to start.
 
