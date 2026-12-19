@@ -401,6 +401,16 @@ async fn open_auxiliary_channel(
     }
 }
 
+/// Budget for the whole shell probe: open the channel, exec, read the answer.
+/// It is the first channel on the connection, so it carries the server's
+/// session start-up (login-shell rc files, PAM session hooks such as Ubuntu's
+/// update-motd scripts). On cloud images that alone can exceed one second,
+/// and the old 1 s budget then skipped shell integration for the whole
+/// session (#606). Hosts that answer promptly are not slowed down by this.
+const PROMPT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long to keep draining for CHANNEL_CLOSE once the answer has arrived.
+const PROMPT_PROBE_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Read the probe's answer: `Some(Some(shell))` for bash / zsh, `Some(None)`
 /// for any other shell, `None` while the output is still inconclusive.
 fn prompt_setup_supported(probe_output: &str) -> Option<Option<PromptShell>> {
@@ -438,36 +448,48 @@ async fn read_prompt_probe(
 ) -> Option<PromptShell> {
     use futures::StreamExt;
 
-    // Keep the answer outside the timed future. Some servers reuse channel
-    // IDs aggressively, so still drain through CHANNEL_CLOSE (even after EOF)
-    // before opening the PTY, up to the original probe deadline.
+    // Some servers reuse channel IDs aggressively, so still drain through
+    // CHANNEL_CLOSE (even after EOF) before opening the PTY. Once the answer
+    // is known the close only gets a short grace period: the overall deadline
+    // is sized for a slow first exec (#606), not for a peer that never closes.
     let mut answer = None;
     let mut exec_rejected = false;
     let mut bytes_seen = 0usize;
-    let drain = async {
-        let mut messages = std::pin::pin!(messages);
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        while let Some(message) = messages.next().await {
-            // Stderr can arrive in the middle of a split stdout marker.
-            let (tail, data) = match message {
-                ChannelMsg::Data { data } => (&mut stdout, data),
-                ChannelMsg::ExtendedData { data, .. } => (&mut stderr, data),
-                // exec(true, ...) queues the request. Its reply arrives here.
-                ChannelMsg::Failure => {
-                    exec_rejected = true;
-                    continue;
-                }
-                ChannelMsg::Close => break,
-                _ => continue,
-            };
-            bytes_seen += data.len();
-            if !exec_rejected && answer.is_none() {
-                answer = feed_prompt_probe(tail, &data);
+    let mut timed_out = false;
+    let mut wait_until = deadline;
+    let mut messages = std::pin::pin!(messages);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    loop {
+        let message = match tokio::time::timeout_at(wait_until, messages.next()).await {
+            Ok(Some(message)) => message,
+            Ok(None) => break,
+            Err(_) => {
+                timed_out = true;
+                break;
+            }
+        };
+        // Stderr can arrive in the middle of a split stdout marker.
+        let (tail, data) = match message {
+            ChannelMsg::Data { data } => (&mut stdout, data),
+            ChannelMsg::ExtendedData { data, .. } => (&mut stderr, data),
+            // exec(true, ...) queues the request. Its reply arrives here.
+            ChannelMsg::Failure => {
+                exec_rejected = true;
+                continue;
+            }
+            ChannelMsg::Close => break,
+            _ => continue,
+        };
+        bytes_seen += data.len();
+        if !exec_rejected && answer.is_none() {
+            answer = feed_prompt_probe(tail, &data);
+            if answer.is_some() {
+                wait_until =
+                    deadline.min(tokio::time::Instant::now() + PROMPT_PROBE_CLOSE_GRACE);
             }
         }
-    };
-    let timed_out = tokio::time::timeout_at(deadline, drain).await.is_err();
+    }
     if exec_rejected {
         tracing::warn!(
             "[SESSION_START] id={session_id} stage=shell-probe reason=exec-rejected bytes={bytes_seen}"
@@ -505,7 +527,7 @@ async fn remote_supports_prompt_setup(
     handle: &Handle<ClientHandler>,
     session_id: &str,
 ) -> Option<PromptShell> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + PROMPT_PROBE_TIMEOUT;
     let start = async {
         let channel = handle
             .channel_open_session()
