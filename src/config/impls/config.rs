@@ -48,6 +48,9 @@ use super::structs::*;
 
 #[path = "import.rs"]
 mod import;
+#[path = "backup.rs"]
+mod backup;
+pub(crate) use backup::*;
 
 // ── Data directory resolution (portable-first, #141) ──────────────────────────
 //

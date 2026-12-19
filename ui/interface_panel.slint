@@ -834,6 +834,24 @@ export component InterfacePanel inherits Rectangle {
     in-out property <string> webdav-remote-path;
     in-out property <bool> webdav-accept-invalid-certs;
     in-out property <string> webdav-status;
+    // Backup & restore (#604). Rust fills the inventory / preview text.
+    in-out property <bool> backup-connections: true;
+    in-out property <bool> backup-credentials: true;
+    in-out property <bool> backup-quick: true;
+    in-out property <bool> backup-prefs: true;
+    in-out property <bool> backup-secrets: false;
+    in-out property <string> backup-passphrase;
+    in-out property <string> backup-passphrase2;
+    in-out property <string> backup-inventory;
+    in-out property <string> backup-status;
+    in-out property <bool> backup-busy;
+    in-out property <bool> restore-loaded;
+    in-out property <bool> restore-locked;
+    in-out property <string> restore-passphrase;
+    in-out property <string> restore-preview;
+    in-out property <int> restore-conflicts;
+    in-out property <bool> restore-overwrite;
+    property <bool> restore-confirming: false;
     in-out property <bool> download-always-ask;
     in-out property <bool> download-resume;
     in-out property <bool> session-log-enabled;
@@ -1020,6 +1038,14 @@ export component InterfacePanel inherits Rectangle {
     callback save-webdav-settings(bool, string, string, string, string, bool);
     callback webdav-upload();
     callback webdav-download();
+    callback backup-page-opened();
+    callback backup-export-file();
+    callback backup-export-webdav();
+    callback restore-open-file();
+    callback restore-from-webdav();
+    callback restore-unlock();
+    callback restore-apply(bool);
+    callback restore-cancel();
     callback set-download-always-ask(bool);
     callback set-download-resume(bool);
     callback set-session-log-enabled(bool);
@@ -1196,6 +1222,11 @@ export component InterfacePanel inherits Rectangle {
                     icon: "\u{E2C2}"; label: "WebDAV";
                     active: root.ifd-page == "webdav";
                     clicked => { root.ifd-page = "webdav"; }
+                }
+                NavItem {
+                    icon: "\u{E8BA}"; label: root.lang-en ? "Backup & restore" : "备份与恢复";
+                    active: root.ifd-page == "backup";
+                    clicked => { root.ifd-page = "backup"; root.backup-page-opened(); }
                 }
                 NavItem {
                     icon: "\u{E2C4}"; label: root.lang-en ? "Download" : "下载";
@@ -3098,6 +3129,169 @@ export component InterfacePanel inherits Rectangle {
                 }
                 Text {
                     text: root.webdav-status;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.panel-font;
+                    wrap: word-wrap;
+                }
+            }
+
+            // --- Backup & restore page (#604) --------------------------
+            if root.ifd-page == "backup" : VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 14px;
+                padding-bottom: 24px;
+                spacing: 10px;
+                alignment: start;
+                SectionHeader { text: root.lang-en ? "BACK UP" : "备份"; height: 24px; }
+                Text {
+                    text: root.backup-inventory;
+                    color: Theme.text-muted; font-size: 11px * Theme.panel-font; wrap: word-wrap;
+                }
+                SettingRow {
+                    label: root.lang-en ? "Connections" : "连接";
+                    desc: root.lang-en
+                        ? "Saved connections with their groups, jump hosts and SFTP bookmarks."
+                        : "已保存的连接，含分组、跳板关系和 SFTP 书签。";
+                    Switch { on: root.backup-connections; toggled(v) => { root.backup-connections = v; } }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Saved logins" : "已保存身份";
+                    desc: root.lang-en ? "Logins shared by several connections." : "多个连接共用的登录身份。";
+                    Switch { on: root.backup-credentials; toggled(v) => { root.backup-credentials = v; } }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Quick commands" : "快捷命令";
+                    Switch { on: root.backup-quick; toggled(v) => { root.backup-quick = v; } }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Preferences" : "偏好设置";
+                    desc: root.lang-en
+                        ? "Appearance, terminal, input and other settings. Folders, window size and custom wallpaper files stay on this computer."
+                        : "外观、终端、输入等设置。本机文件夹路径、窗口大小和自定义壁纸文件不会备份。";
+                    Switch { on: root.backup-prefs; toggled(v) => { root.backup-prefs = v; } }
+                }
+                SettingRow {
+                    label: root.lang-en ? "Include passwords and keys" : "包含密码和私钥";
+                    desc: root.lang-en
+                        ? "Off: no secret leaves this computer. On: they are encrypted with a passphrase you choose; MeatShell cannot recover it if you forget it. Key files referenced by path are not copied."
+                        : "关闭：任何密钥都不会离开本机。开启：用你设定的口令加密，忘记口令将无法恢复。按路径引用的私钥文件不会被复制。";
+                    show-divider: false;
+                    Switch { on: root.backup-secrets; toggled(v) => { root.backup-secrets = v; } }
+                }
+                if root.backup-secrets : LabeledInput {
+                    label: root.lang-en ? "Passphrase (8+ characters)" : "口令（至少 8 个字符）";
+                    password: true;
+                    value <=> root.backup-passphrase;
+                }
+                if root.backup-secrets : LabeledInput {
+                    label: root.lang-en ? "Repeat passphrase" : "再次输入口令";
+                    password: true;
+                    value <=> root.backup-passphrase2;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    GhostButton {
+                        text: root.lang-en ? "Upload to WebDAV" : "上传到 WebDAV";
+                        clicked => { root.backup-export-webdav(); }
+                    }
+                    PrimaryButton {
+                        text: root.lang-en ? "Save backup file…" : "保存备份文件…";
+                        clicked => { root.backup-export-file(); }
+                    }
+                }
+
+                SectionHeader { text: root.lang-en ? "RESTORE" : "恢复"; height: 24px; }
+                if !root.restore-loaded : VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: root.lang-en
+                            ? "Nothing changes until you have checked the preview. Existing items are kept unless you choose to overwrite them. WebDAV uses the WebDAV page's server and saves as meatshell-backup.json beside the connections file."
+                            : "确认预览前不会做任何改动。默认保留现有配置，选择覆盖时才替换。WebDAV 使用「WebDAV」页的服务器，文件名为 meatshell-backup.json，与连接文件放在同一目录。";
+                        color: Theme.text-muted; font-size: 11px * Theme.panel-font; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        GhostButton {
+                            text: root.lang-en ? "Download from WebDAV" : "从 WebDAV 下载";
+                            clicked => { root.restore-from-webdav(); }
+                        }
+                        PrimaryButton {
+                            text: root.lang-en ? "Open backup file…" : "打开备份文件…";
+                            clicked => { root.restore-open-file(); }
+                        }
+                    }
+                }
+                if root.restore-loaded : VerticalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        background: Theme.bg-panel-alt;
+                        border-radius: 6px;
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.restore-preview;
+                                color: Theme.text-primary; font-size: 12px * Theme.panel-font; wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.restore-locked : HorizontalLayout {
+                        spacing: 8px;
+                        LabeledInput {
+                            horizontal-stretch: 1;
+                            label: root.lang-en ? "Backup passphrase" : "备份口令";
+                            password: true;
+                            value <=> root.restore-passphrase;
+                        }
+                        GhostButton {
+                            y: parent.height - self.height;
+                            text: root.lang-en ? "Unlock" : "解锁";
+                            clicked => { root.restore-unlock(); }
+                        }
+                    }
+                    if root.restore-conflicts > 0 : SettingRow {
+                        label: root.lang-en ? "Overwrite conflicting items" : "覆盖冲突项";
+                        desc: root.lang-en
+                            ? "Replace your current version of each conflicting item with the one in the backup."
+                            : "用备份中的版本替换当前每个冲突项。";
+                        show-divider: false;
+                        Switch {
+                            on: root.restore-overwrite;
+                            toggled(v) => { root.restore-overwrite = v; root.restore-confirming = false; }
+                        }
+                    }
+                    if root.restore-confirming : Text {
+                        text: root.lang-en
+                            ? "This replaces " + root.restore-conflicts + " item(s) on this computer. Click Overwrite to continue."
+                            : "这将替换本机的 " + root.restore-conflicts + " 项配置。点击「确认覆盖」继续。";
+                        color: Theme.danger; font-size: 12px * Theme.panel-font; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        GhostButton {
+                            text: root.lang-en ? "Cancel" : "取消";
+                            clicked => { root.restore-confirming = false; root.restore-cancel(); }
+                        }
+                        PrimaryButton {
+                            text: root.restore-confirming
+                                ? (root.lang-en ? "Overwrite" : "确认覆盖")
+                                : (root.lang-en ? "Restore" : "恢复");
+                            clicked => {
+                                if (root.restore-overwrite && root.restore-conflicts > 0 && !root.restore-confirming) {
+                                    root.restore-confirming = true;
+                                } else {
+                                    root.restore-confirming = false;
+                                    root.restore-apply(root.restore-overwrite && root.restore-conflicts > 0);
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: root.backup-status;
                     color: Theme.text-muted;
                     font-size: 11px * Theme.panel-font;
                     wrap: word-wrap;

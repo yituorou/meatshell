@@ -9,6 +9,7 @@ mod agents;
 mod auth_dialogs;
 mod auth_prompt;
 mod aux_windows;
+mod backup;
 mod color_theme;
 mod completion;
 mod credentials;

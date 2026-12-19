@@ -1120,6 +1120,33 @@ export component AppWindow inherits Window {
     callback save-webdav-settings(bool, string, string, string, string, bool);
     callback webdav-upload();
     callback webdav-download();
+    // Backup & restore (#604).
+    in-out property <bool> backup-connections: true;
+    in-out property <bool> backup-credentials: true;
+    in-out property <bool> backup-quick: true;
+    in-out property <bool> backup-prefs: true;
+    in-out property <bool> backup-secrets: false;
+    in-out property <string> backup-passphrase;
+    in-out property <string> backup-passphrase2;
+    in-out property <string> backup-inventory;
+    in-out property <string> backup-status;
+    in-out property <bool> backup-busy;
+    in-out property <bool> restore-loaded;
+    in-out property <bool> restore-locked;
+    in-out property <string> restore-passphrase;
+    in-out property <string> restore-preview;
+    in-out property <int> restore-conflicts;
+    in-out property <bool> restore-overwrite;
+    callback backup-page-opened();
+    callback backup-export-file();
+    callback backup-export-webdav();
+    callback restore-open-file();
+    callback restore-from-webdav();
+    callback restore-unlock();
+    callback restore-apply(bool);
+    callback restore-cancel();
+    // Rust-only: a worker thread finished loading or unlocking a backup.
+    callback backup-worker-done();
     in-out property <length> sftp-panel-height: 220px; // shared; lets Rust locate the drop zone
     in-out property <length> sftp-panel-width: 380px;  // SFTP extent when docked left/right
     in-out property <string> sftp-dock: "bottom";      // SFTP dock edge, shared across tabs
@@ -5961,6 +5988,22 @@ export component AppWindow inherits Window {
                     webdav-remote-path <=> root.webdav-remote-path;
                     webdav-accept-invalid-certs <=> root.webdav-accept-invalid-certs;
                     webdav-status <=> root.webdav-status;
+                    backup-connections <=> root.backup-connections;
+                    backup-credentials <=> root.backup-credentials;
+                    backup-quick <=> root.backup-quick;
+                    backup-prefs <=> root.backup-prefs;
+                    backup-secrets <=> root.backup-secrets;
+                    backup-passphrase <=> root.backup-passphrase;
+                    backup-passphrase2 <=> root.backup-passphrase2;
+                    backup-inventory <=> root.backup-inventory;
+                    backup-status <=> root.backup-status;
+                    backup-busy <=> root.backup-busy;
+                    restore-loaded <=> root.restore-loaded;
+                    restore-locked <=> root.restore-locked;
+                    restore-passphrase <=> root.restore-passphrase;
+                    restore-preview <=> root.restore-preview;
+                    restore-conflicts <=> root.restore-conflicts;
+                    restore-overwrite <=> root.restore-overwrite;
                     download-always-ask <=> root.download-always-ask;
                     download-resume <=> root.download-resume;
                     session-log-enabled <=> root.session-log-enabled;
@@ -6095,6 +6138,14 @@ export component AppWindow inherits Window {
                     }
                     webdav-upload => { root.webdav-upload(); }
                     webdav-download => { root.webdav-download(); }
+                    backup-page-opened => { root.backup-page-opened(); }
+                    backup-export-file => { root.backup-export-file(); }
+                    backup-export-webdav => { root.backup-export-webdav(); }
+                    restore-open-file => { root.restore-open-file(); }
+                    restore-from-webdav => { root.restore-from-webdav(); }
+                    restore-unlock => { root.restore-unlock(); }
+                    restore-apply(overwrite) => { root.restore-apply(overwrite); }
+                    restore-cancel => { root.restore-cancel(); }
                     set-download-always-ask(v) => { root.set-download-always-ask(v); }
                     set-download-resume(v) => { root.set-download-resume(v); }
                     set-session-log-enabled(v) => { root.set-session-log-enabled(v); }
