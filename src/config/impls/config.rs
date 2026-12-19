@@ -1686,6 +1686,66 @@ impl ConfigStore {
         self.cache.custom_shells.retain(|shell| shell.id != id);
     }
 
+    /// Edit a user-defined shell (#612). Same rules as adding one: false (and
+    /// nothing changed) for a blank name or program, or an unknown id.
+    pub fn update_custom_shell(
+        &mut self,
+        id: &str,
+        name: &str,
+        program: &str,
+        args: &str,
+        directory: &str,
+    ) -> bool {
+        let (name, program) = (name.trim(), program.trim().trim_matches('"'));
+        if name.is_empty() || program.is_empty() {
+            return false;
+        }
+        let Some(shell) = self.cache.custom_shells.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        shell.name = name.to_string();
+        shell.program = program.to_string();
+        shell.args = args.trim().to_string();
+        shell.directory = directory.trim().to_string();
+        true
+    }
+
+    /// Edit a user-defined agent (#612); false for a blank name or command, or
+    /// an unknown id.
+    pub fn update_custom_agent(&mut self, id: &str, name: &str, command: &str, directory: &str) -> bool {
+        let (name, command) = (name.trim(), command.trim());
+        if name.is_empty() || command.is_empty() {
+            return false;
+        }
+        let Some(agent) = self.cache.custom_agents.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        agent.name = name.to_string();
+        agent.command = command.to_string();
+        agent.directory = directory.trim().to_string();
+        true
+    }
+
+    /// The user's change to a built-in or detected launcher (#612), if any.
+    pub fn launcher_override(&self, id: &str) -> Option<&LauncherOverride> {
+        self.cache.launcher_overrides.get(id)
+    }
+
+    /// Store `change` for launcher `id`; an empty change restores the original.
+    pub fn set_launcher_override(&mut self, id: &str, change: LauncherOverride) {
+        if change.is_empty() {
+            self.cache.launcher_overrides.remove(id);
+        } else {
+            self.cache.launcher_overrides.insert(id.to_string(), change);
+        }
+    }
+
+    /// Forget every change to launchers whose id starts with `prefix`
+    /// (`system:` or `agent:`): Settings' "Re-scan & reset" (#612).
+    pub fn clear_launcher_overrides(&mut self, prefix: &str) {
+        self.cache.launcher_overrides.retain(|id, _| !id.starts_with(prefix));
+    }
+
     pub fn quick_panel_open(&self) -> bool {
         self.cache.quick_panel_open
     }

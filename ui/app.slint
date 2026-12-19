@@ -35,12 +35,12 @@ import { SystemInfoWindow, SysInfoRow, SysMetricRow, SysNetRow } from "system_in
 import { EditorWindow } from "editor_window.slint";
 import { EditorPane, EditorFindResult, EditorDoc } from "editor_pane.slint";
 import { RdpView, RdpTabState } from "rdp_view.slint";
-import { InterfacePanel, OutputRuleItem, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ColorThemeItem, TermSchemeItem, SettingsHit } from "interface_panel.slint";
+import { InterfacePanel, OutputRuleItem, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, BuiltinLauncherInfo, CredentialInfo, UpdateMirrorRow, ColorThemeItem, TermSchemeItem, SettingsHit } from "interface_panel.slint";
 // Re-export so `slint::include_modules!` generates the detached Rust window types.
 export { ProcWindow, SystemInfoWindow, EditorWindow }
 import { ComboBox, SpinBox, LineEdit, Button, ScrollView, CheckBox, Palette } from "std-widgets.slint";
 
-export { SessionInfo, LaunchItem, SessionDraft, JumpHop, TabInfo, SftpEntry, SftpTreeNode, TunnelInfo, QuickCmd, PortFwd, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, CredentialInfo, UpdateMirrorRow, ThemePalette, ColorThemeItem, TermColors, TermSchemeItem, SettingsHit, SftpPathSuggestion, SftpPathSuggestions }
+export { SessionInfo, LaunchItem, SessionDraft, JumpHop, TabInfo, SftpEntry, SftpTreeNode, TunnelInfo, QuickCmd, PortFwd, WslProfileInfo, AgentFolderRecordInfo, CustomAgentInfo, CustomShellInfo, BuiltinLauncherInfo, CredentialInfo, UpdateMirrorRow, ThemePalette, ColorThemeItem, TermColors, TermSchemeItem, SettingsHit, SftpPathSuggestion, SftpPathSuggestions }
 
 // --- TerminalState ---------------------------------------------------------
 // Per-terminal view-model exposed to Rust. A TabInfo has the metadata; the
@@ -1277,7 +1277,21 @@ export component AppWindow inherits Window {
     callback clear-agent-folder-records(string);
     // Settings → Local shells (#533, #538): detected + user-defined shells.
     in property <[CustomShellInfo]> custom-shells;
-    in property <string> detected-shells;
+    // Built-in / detected launchers, editable in Settings (#612).
+    in property <[BuiltinLauncherInfo]> builtin-shells;
+    in property <[BuiltinLauncherInfo]> builtin-agents;
+    in-out property <string> shell-edit-id;
+    in-out property <bool> shell-edit-builtin;
+    in-out property <string> agent-edit-id;
+    in-out property <bool> agent-edit-builtin;
+    in-out property <bool> launchers-scanning;
+    callback edit-launcher(string);
+    callback update-shell(string, string, string, string, string);
+    callback update-agent(string, string, string, string);
+    callback set-launcher-hidden(string, bool);
+    callback reset-launchers(string);
+    // Rust-only: a re-scan finished; refresh every window.
+    callback launchers-rescanned();
     in-out property <string> shell-new-name;
     in-out property <string> shell-new-program;
     in-out property <string> shell-new-args;
@@ -6363,7 +6377,13 @@ export component AppWindow inherits Window {
                     agent-new-command <=> root.agent-new-command;
                     agent-new-directory <=> root.agent-new-directory;
                     custom-shells: root.custom-shells;
-                    detected-shells: root.detected-shells;
+                    builtin-shells: root.builtin-shells;
+                    builtin-agents: root.builtin-agents;
+                    shell-edit-id <=> root.shell-edit-id;
+                    shell-edit-builtin <=> root.shell-edit-builtin;
+                    agent-edit-id <=> root.agent-edit-id;
+                    agent-edit-builtin <=> root.agent-edit-builtin;
+                    launchers-scanning: root.launchers-scanning;
                     shell-new-name <=> root.shell-new-name;
                     shell-new-program <=> root.shell-new-program;
                     shell-new-args <=> root.shell-new-args;
@@ -6482,6 +6502,11 @@ export component AppWindow inherits Window {
                     clear-agent-folder-records(id) => { root.clear-agent-folder-records(id); }
                     add-custom-shell(name, program, args, directory) => { root.add-custom-shell(name, program, args, directory); }
                     remove-custom-shell(id) => { root.remove-custom-shell(id); }
+                    edit-launcher(id) => { root.edit-launcher(id); }
+                    update-shell(id, name, program, args, directory) => { root.update-shell(id, name, program, args, directory); }
+                    update-agent(id, name, command, directory) => { root.update-agent(id, name, command, directory); }
+                    set-launcher-hidden(id, hidden) => { root.set-launcher-hidden(id, hidden); }
+                    reset-launchers(kind) => { root.reset-launchers(kind); }
                     pick-shell-program => { root.pick-shell-program(); }
                     pick-shell-directory => { root.pick-shell-directory(); }
                     save-credential(id, name, user, auth, password, key-path) => {

@@ -136,6 +136,10 @@ pub struct ConfigFile {
     /// User-defined local shells listed with the built-in ones (#538).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_shells: Vec<CustomShell>,
+    /// Edits to and removals of the built-in / detected shells and agents
+    /// (#612), keyed by launcher id (`system:pwsh`, `agent:claude`, …).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launcher_overrides: std::collections::BTreeMap<String, super::LauncherOverride>,
     /// Preset SFTP download directory. Empty = ask each time.
     #[serde(default)]
     pub download_dir: String,

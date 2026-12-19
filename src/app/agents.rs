@@ -4,18 +4,20 @@
 //! shells and every known agent CLI found on this machine. Picking an agent
 //! opens a local terminal tab (PowerShell on Windows, the login shell
 //! elsewhere) that starts it; the shell stays open after the agent exits.
-//! The same agents are listed in a read-only "agents" group in Quick connect.
+//! The same agents are listed in an "agents" group in Quick connect.
 //! Detection only looks for executables; nothing is installed or configured.
 //! Agents meatshell does not know about can be added by hand under
 //! Settings → AI agents (a name, a command and an optional start folder).
+//! Detected agents can be edited or removed there too (#612): the change is
+//! stored on top of detection, and "Re-scan & reset" forgets it.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
-use crate::config::{ConfigStore, CustomAgent, Session};
+use crate::config::{ConfigStore, CustomAgent, LauncherOverride, Session};
 
 use slint::ComponentHandle as _;
 
@@ -27,11 +29,24 @@ pub(super) const AGENT_ID_PREFIX: &str = "agent:";
 const CUSTOM_ID_PREFIX: &str = "agent:custom:";
 
 /// Built-in Quick connect group holding the detected agents. Like "system" it
-/// is generated, read-only (no edit / move / delete) and not saved to config.
+/// is generated and not saved to config; its entries are edited in Settings →
+/// AI agents, not in Quick connect.
 pub(super) const AGENTS_GROUP: &str = "agents";
 
-/// Result of the first detection pass, shared by every window.
-static DETECTED: OnceLock<Vec<DetectedAgent>> = OnceLock::new();
+/// Result of the last detection pass, shared by every window. `None` until
+/// the first pass has finished; "Re-scan & reset" runs it again.
+static DETECTED: RwLock<Option<Vec<DetectedAgent>>> = RwLock::new(None);
+
+fn detected() -> Option<Vec<DetectedAgent>> {
+    DETECTED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Detect now and keep the result (blocking; call off the UI thread).
+fn rescan_agents() -> Vec<DetectedAgent> {
+    let agents = detect_agents();
+    *DETECTED.write().unwrap_or_else(|e| e.into_inner()) = Some(agents.clone());
+    agents
+}
 
 pub(super) struct AgentSpec {
     /// Stable id suffix (`agent:<key>`).
@@ -149,9 +164,137 @@ pub(super) fn agent_session(store: &ConfigStore, id: &str) -> Option<Session> {
             .find(|agent| agent.id == custom_id)
             .map(|agent| custom_agent_session(agent, start));
     }
+    let change = store.launcher_override(id);
+    if change.is_some_and(|c| c.hidden) {
+        return None;
+    }
     let spec = agent_spec(id)?;
     let path = find_program(spec.program, &search_dirs(), EXTENSIONS)?;
-    Some(agent_session_for(spec, &path, start))
+    let mut session = agent_session_for(spec, &path, start);
+    if let Some(change) = change {
+        apply_agent_override(&mut session, change);
+    }
+    Some(session)
+}
+
+fn apply_agent_override(session: &mut Session, change: &LauncherOverride) {
+    if let Some(name) = &change.name {
+        session.name = name.clone();
+    }
+    if let Some(command) = &change.program {
+        session.local_command = command.clone();
+        session.note = program_label(command);
+    }
+    if let Some(dir) = &change.directory {
+        session.local_working_dir = dir.clone();
+    }
+}
+
+/// Detected agents before any change, in `AGENTS` order.
+fn builtin_agent_defaults(store: &ConfigStore) -> Vec<Session> {
+    let start = store.agent_directory();
+    detected()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|agent| {
+            AGENTS
+                .iter()
+                .find(|spec| spec.key == agent.key)
+                .map(|spec| agent_session_for(spec, &agent.path, start))
+        })
+        .collect()
+}
+
+/// The change that turns `default` into what the form holds; fields equal
+/// to the default are not stored. A blank name or command means the default.
+fn agent_override_from_form(
+    default: &Session,
+    hidden: bool,
+    name: &str,
+    command: &str,
+    directory: &str,
+) -> LauncherOverride {
+    let (name, command, directory) = (name.trim(), command.trim(), directory.trim());
+    LauncherOverride {
+        hidden,
+        name: (!name.is_empty() && name != default.name).then(|| name.to_string()),
+        program: (!command.is_empty() && command != default.local_command)
+            .then(|| command.to_string()),
+        args: None,
+        directory: (directory != default.local_working_dir).then(|| directory.to_string()),
+    }
+}
+
+/// Settings → AI agents' built-in list: every detected agent, the removed
+/// ones too.
+fn builtin_agent_rows(store: &ConfigStore) -> Vec<super::BuiltinLauncherInfo> {
+    builtin_agent_defaults(store)
+        .into_iter()
+        .map(|mut session| {
+            let change = store.launcher_override(&session.id).cloned().unwrap_or_default();
+            apply_agent_override(&mut session, &change);
+            let mut detail = session.local_command.clone();
+            if !session.local_working_dir.is_empty() {
+                detail.push_str("  ·  ");
+                detail.push_str(&session.local_working_dir);
+            }
+            super::BuiltinLauncherInfo {
+                id: session.id.clone().into(),
+                name: session.name.clone().into(),
+                detail: detail.into(),
+                hidden: change.hidden,
+                edited: change.name.is_some() || change.program.is_some() || change.directory.is_some(),
+            }
+        })
+        .collect()
+}
+
+/// Fill the AI agents form with agent `id` for editing. False for an
+/// unknown id.
+fn load_agent_form(w: &super::AppWindow, store: &ConfigStore, id: &str) -> bool {
+    let (name, command, directory, builtin) =
+        if let Some(custom_id) = id.strip_prefix(CUSTOM_ID_PREFIX) {
+            let Some(agent) = store.custom_agents().iter().find(|a| a.id == custom_id) else {
+                return false;
+            };
+            (agent.name.clone(), agent.command.clone(), agent.directory.clone(), false)
+        } else {
+            let Some(mut session) = builtin_agent_defaults(store).into_iter().find(|s| s.id == id)
+            else {
+                return false;
+            };
+            if let Some(change) = store.launcher_override(id) {
+                apply_agent_override(&mut session, change);
+            }
+            (session.name, session.local_command, session.local_working_dir, true)
+        };
+    w.set_agent_new_name(name.into());
+    w.set_agent_new_command(command.into());
+    w.set_agent_new_directory(directory.into());
+    w.set_agent_edit_builtin(builtin);
+    w.set_agent_edit_id(id.into());
+    true
+}
+
+/// Save the AI agents form over agent `id`. False when nothing was saved.
+fn save_agent_form(store: &mut ConfigStore, id: &str, name: &str, command: &str, directory: &str) -> bool {
+    if let Some(custom_id) = id.strip_prefix(CUSTOM_ID_PREFIX) {
+        return store.update_custom_agent(custom_id, name, command, directory);
+    }
+    let Some(default) = builtin_agent_defaults(store).into_iter().find(|s| s.id == id) else {
+        return false;
+    };
+    let hidden = store.launcher_override(id).is_some_and(|c| c.hidden);
+    store.set_launcher_override(id, agent_override_from_form(&default, hidden, name, command, directory));
+    true
+}
+
+fn clear_agent_form(w: &super::AppWindow) {
+    w.set_agent_new_name("".into());
+    w.set_agent_new_command("".into());
+    w.set_agent_new_directory("".into());
+    w.set_agent_edit_id("".into());
+    w.set_agent_edit_builtin(false);
 }
 
 /// Display name of an `agent:…` id, whether or not it is installed.
@@ -162,6 +305,10 @@ pub(super) fn agent_name(store: &ConfigStore, id: &str) -> Option<String> {
             .iter()
             .find(|agent| agent.id == custom_id)
             .map(|agent| agent.name.clone());
+    }
+    // An edited name (#612) is what the user sees everywhere else.
+    if let Some(name) = store.launcher_override(id).and_then(|c| c.name.clone()) {
+        return Some(name);
     }
     agent_spec(id).map(|spec| spec.name.to_string())
 }
@@ -184,9 +331,13 @@ pub(super) fn is_detected_agent(id: &str) -> bool {
 /// home folder (an empty path).
 pub(super) fn open_directory_picker(w: &super::AppWindow, store: &ConfigStore, id: &str) {
     let history = store.agent_directories(id);
+    // No history yet: the folder set for this agent in Settings (#612), else
+    // the default for every agent.
+    let edited = store.launcher_override(id).and_then(|c| c.directory.as_deref());
     let current = history
         .first()
         .map(String::as_str)
+        .or(edited)
         .unwrap_or_else(|| store.agent_directory())
         .to_string();
     w.set_agent_dir_agent(agent_name(store, id).unwrap_or_default().into());
@@ -277,11 +428,15 @@ fn custom_agent_session(agent: &CustomAgent, start: &str) -> Session {
 /// (empty until the first detection pass has finished), then the custom ones.
 pub(super) fn agent_sessions(store: &ConfigStore) -> Vec<Session> {
     let start = store.agent_directory();
-    let detected = DETECTED.get().into_iter().flatten().filter_map(|agent| {
-        AGENTS
-            .iter()
-            .find(|spec| spec.key == agent.key)
-            .map(|spec| agent_session_for(spec, &agent.path, start))
+    // The user's changes applied, the removed ones left out (#612).
+    let detected = builtin_agent_defaults(store).into_iter().filter_map(|mut session| {
+        if let Some(change) = store.launcher_override(&session.id) {
+            if change.hidden {
+                return None;
+            }
+            apply_agent_override(&mut session, change);
+        }
+        Some(session)
     });
     detected
         .chain(
@@ -417,6 +572,28 @@ pub(super) fn wire_agent_launchers(
     }
     {
         let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_update_agent(move |id, name, command, directory| {
+            let saved = {
+                let mut s = store.borrow_mut();
+                let saved = save_agent_form(&mut s, &id, &name, &command, &directory);
+                if saved {
+                    let _ = s.save();
+                }
+                saved
+            };
+            if saved {
+                if let Some(w) = weak.upgrade() {
+                    clear_agent_form(&w);
+                }
+                registry.broadcast_config_changed();
+            }
+        });
+    }
+    wire_launcher_editing(ctx);
+    {
+        let weak = window.as_weak();
         window.on_pick_agent_directory(move || {
             if let Some(folder) = super::DialogOwner::of_weak(&weak).file().pick_folder() {
                 if let Some(w) = weak.upgrade() {
@@ -496,7 +673,7 @@ pub(super) fn wire_agent_launchers(
     // this module must not register its own.
 
     window.invoke_refresh_agent_launchers();
-    if DETECTED.get().is_some() {
+    if detected().is_some() {
         return;
     }
     let weak = window.as_weak();
@@ -509,7 +686,7 @@ pub(super) fn wire_agent_launchers(
                 "local shells detected: {}",
                 shells.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
             );
-            let agents = DETECTED.get_or_init(detect_agents);
+            let agents = detected().unwrap_or_else(rescan_agents);
             tracing::info!(
                 "agent launchers detected: {}",
                 agents.iter().map(|a| a.name).collect::<Vec<_>>().join(", ")
@@ -518,6 +695,102 @@ pub(super) fn wire_agent_launchers(
         });
     if let Err(err) = spawned {
         tracing::warn!("agent detection thread failed to start: {err}");
+    }
+}
+
+/// Shared by Settings → Local shells and → AI agents (#612): load any
+/// launcher into its page's form, remove / restore a built-in one, and
+/// "Re-scan & reset" a page's built-in list.
+fn wire_launcher_editing(ctx: &super::WinCtx) {
+    let window = &ctx.window;
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        window.on_edit_launcher(move |id| {
+            let Some(w) = weak.upgrade() else { return };
+            let store = store.borrow();
+            if id.starts_with(AGENT_ID_PREFIX) {
+                load_agent_form(&w, &store, &id);
+            } else {
+                super::local_shells::load_shell_form(&w, &store, &id);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_set_launcher_hidden(move |id, hidden| {
+            if !(is_detected_agent(&id) || super::local_shells::is_builtin_shell(&id)) {
+                return;
+            }
+            {
+                let mut s = store.borrow_mut();
+                let mut change = s.launcher_override(&id).cloned().unwrap_or_default();
+                change.hidden = hidden;
+                s.set_launcher_override(&id, change);
+                let _ = s.save();
+            }
+            // Removing the launcher being edited ends the edit.
+            if let Some(w) = weak.upgrade() {
+                if hidden && w.get_shell_edit_id() == id {
+                    super::local_shells::clear_shell_form(&w);
+                }
+                if hidden && w.get_agent_edit_id() == id {
+                    clear_agent_form(&w);
+                }
+            }
+            registry.broadcast_config_changed();
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_reset_launchers(move |kind| {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_launchers_scanning() {
+                return;
+            }
+            let agents = kind == "agents";
+            {
+                let mut s = store.borrow_mut();
+                s.clear_launcher_overrides(if agents { AGENT_ID_PREFIX } else { "system:" });
+                let _ = s.save();
+            }
+            if agents && w.get_agent_edit_builtin() {
+                clear_agent_form(&w);
+            }
+            if !agents && w.get_shell_edit_builtin() {
+                super::local_shells::clear_shell_form(&w);
+            }
+            registry.broadcast_config_changed();
+            // Detection walks every PATH entry: off the UI thread.
+            w.set_launchers_scanning(true);
+            let weak = weak.clone();
+            let spawned = std::thread::Builder::new()
+                .name("launcher-rescan".into())
+                .spawn(move || {
+                    if agents {
+                        rescan_agents();
+                    } else {
+                        super::local_shells::rescan();
+                    }
+                    let _ = weak.upgrade_in_event_loop(|w| {
+                        w.set_launchers_scanning(false);
+                        w.invoke_launchers_rescanned();
+                    });
+                });
+            if let Err(err) = spawned {
+                tracing::warn!("launcher re-scan thread failed to start: {err}");
+                w.set_launchers_scanning(false);
+            }
+        });
+    }
+    // The new detection result reaches every window, this one included.
+    {
+        let registry = ctx.registry.clone();
+        window.on_launchers_rescanned(move || registry.broadcast_config_changed());
     }
 }
 
@@ -565,6 +838,7 @@ fn refresh(
     w.set_agent_folder_records(slint::ModelRc::new(slint::VecModel::from(
         folder_records,
     )));
+    w.set_builtin_agents(slint::ModelRc::new(slint::VecModel::from(builtin_agent_rows(&store))));
     w.set_agent_directory(store.agent_directory().into());
     // Detected and user-defined local shells (#533, #538) live in the same
     // launch menu / Quick connect lists, so refresh them on the same signal.
@@ -683,6 +957,36 @@ mod tests {
         );
         assert_eq!(program_label("& 'C:/npm/codex.cmd'"), "codex");
         assert_eq!(program_label("/opt/bin/qwen"), "qwen");
+    }
+
+    /// #612: an untouched form stores nothing; a changed command and folder
+    /// are applied to the detected agent, and a removed one is left out.
+    #[test]
+    fn detected_agents_can_be_edited_and_removed() {
+        let spec = agent_spec("agent:claude").unwrap();
+        let default = agent_session_for(spec, &PathBuf::from("/opt/agents/claude"), "");
+        let untouched =
+            agent_override_from_form(&default, false, &default.name, &default.local_command, "");
+        assert!(untouched.is_empty(), "{untouched:?}");
+        assert!(agent_override_from_form(&default, false, "", "  ", "").is_empty());
+
+        let change = agent_override_from_form(
+            &default,
+            false,
+            "Claude",
+            "claude --model opus",
+            r"D:\repo",
+        );
+        let mut session = default.clone();
+        apply_agent_override(&mut session, &change);
+        assert_eq!(session.name, "Claude");
+        assert_eq!(session.local_command, "claude --model opus");
+        assert_eq!(session.note, "claude");
+        assert_eq!(session.local_working_dir, r"D:\repo");
+
+        assert!(is_detected_agent("agent:claude"));
+        assert!(!is_detected_agent("agent:custom:42"));
+        assert!(!is_detected_agent("system:pwsh"));
     }
 
     #[test]

@@ -281,6 +281,64 @@ export struct CustomShellInfo {
     directory: string,
 }
 
+// A built-in or detected shell / agent CLI in Settings (#612). The user can
+// edit it or remove it (`hidden`); `edited` marks a changed one.
+export struct BuiltinLauncherInfo {
+    id: string,
+    name: string,
+    detail: string,
+    hidden: bool,
+    edited: bool,
+}
+
+// One built-in or detected launcher in Settings (#612): edit or remove it,
+// or restore it once removed. A removed one stays listed, greyed out.
+component BuiltinLauncherRow inherits Rectangle {
+    in property <BuiltinLauncherInfo> item;
+    in property <bool> lang-en;
+    callback edit();
+    callback set-hidden(bool);
+    height: 54px;
+    border-radius: Theme.radius-sm;
+    background: Theme.bg-elevated;
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 8px; spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center;
+            Text {
+                text: root.item.name
+                    + (root.item.edited ? (root.lang-en ? "  ·  edited" : "  ·  已修改") : "")
+                    + (root.item.hidden ? (root.lang-en ? "  ·  removed" : "  ·  已删除") : "");
+                color: root.item.hidden ? Theme.text-muted : Theme.text-primary;
+                font-size: 13px * Theme.panel-font;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.detail;
+                color: Theme.text-muted; font-size: 11px * Theme.panel-font; overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if !root.item.hidden : GhostButton {
+                    text: root.lang-en ? "Edit" : "编辑";
+                    clicked => { root.edit(); }
+                }
+                if !root.item.hidden : GhostButton {
+                    text: root.lang-en ? "Remove" : "删除";
+                    clicked => { root.set-hidden(true); }
+                }
+                if root.item.hidden : GhostButton {
+                    text: root.lang-en ? "Restore" : "恢复";
+                    clicked => { root.set-hidden(false); }
+                }
+            }
+        }
+    }
+}
+
 // A saved SSH login in Settings › Credentials (#526). Secrets never leave Rust.
 export struct CredentialInfo {
     id: string,
@@ -1001,7 +1059,16 @@ export component InterfacePanel inherits Rectangle {
     in-out property <string> agent-new-directory;
     // Settings › Local shells (#533, #538).
     in property <[CustomShellInfo]> custom-shells;
-    in property <string> detected-shells;
+    // Built-in and detected launchers, editable (#612). `*-edit-id` is the
+    // launcher in the form ("" while adding); `*-edit-builtin` marks a
+    // built-in one, whose blank fields mean "the default".
+    in property <[BuiltinLauncherInfo]> builtin-shells;
+    in property <[BuiltinLauncherInfo]> builtin-agents;
+    in-out property <string> shell-edit-id;
+    in-out property <bool> shell-edit-builtin;
+    in-out property <string> agent-edit-id;
+    in-out property <bool> agent-edit-builtin;
+    in property <bool> launchers-scanning;
     in-out property <string> shell-new-name;
     in-out property <string> shell-new-program;
     in-out property <string> shell-new-args;
@@ -1091,6 +1158,14 @@ export component InterfacePanel inherits Rectangle {
     callback clear-agent-folder-records(string /* id */);
     callback add-custom-shell(string /* name */, string /* program */, string /* args */, string /* directory */);
     callback remove-custom-shell(string /* id */);
+    // #612: any launcher (built-in, detected or custom) into its form; save
+    // the form over a launcher; remove / restore a built-in one; and forget
+    // every change of a page ("shells" | "agents") and detect again.
+    callback edit-launcher(string /* id */);
+    callback update-shell(string /* id */, string /* name */, string /* program */, string /* args */, string /* directory */);
+    callback update-agent(string /* id */, string /* name */, string /* command */, string /* directory */);
+    callback set-launcher-hidden(string /* id */, bool /* hidden */);
+    callback reset-launchers(string /* kind */);
     callback pick-shell-program();
     callback pick-shell-directory();
     callback save-credential(string /* id */, string /* name */, string /* user */,
@@ -2657,9 +2732,13 @@ export component InterfacePanel inherits Rectangle {
                     font-size: 11px * Theme.panel-font;
                     wrap: word-wrap;
                 }
-                if root.detected-shells != "" : Text {
-                    text: (root.lang-en ? "Detected: " : "已检测到：") + root.detected-shells;
-                    color: Theme.text-secondary;
+                if root.shell-edit-id != "" : Text {
+                    text: root.shell-edit-builtin
+                        ? (root.lang-en
+                            ? "Editing a built-in shell. A blank name or program goes back to the original."
+                            : "正在编辑内置终端。名称或程序留空即恢复原值。")
+                        : (root.lang-en ? "Editing a custom shell." : "正在编辑自定义终端。");
+                    color: Theme.accent;
                     font-size: 11px * Theme.panel-font;
                     wrap: word-wrap;
                 }
@@ -2673,7 +2752,9 @@ export component InterfacePanel inherits Rectangle {
                     LabeledInput {
                         horizontal-stretch: 1;
                         label: root.lang-en ? "Program" : "程序";
-                        placeholder: root.is-windows ? "C:\\msys64\\usr\\bin\\zsh.exe" : "/usr/bin/fish";
+                        placeholder: root.shell-edit-builtin
+                            ? (root.lang-en ? "Built-in default" : "内置默认")
+                            : (root.is-windows ? "C:\\msys64\\usr\\bin\\zsh.exe" : "/usr/bin/fish");
                         value <=> root.shell-new-program;
                     }
                     VerticalLayout {
@@ -2707,15 +2788,68 @@ export component InterfacePanel inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: end;
-                    PrimaryButton {
-                        text: root.lang-en ? "Add shell" : "添加终端";
+                    spacing: 8px;
+                    if root.shell-edit-id != "" : GhostButton {
+                        text: root.lang-en ? "Cancel" : "取消";
                         clicked => {
-                            root.add-custom-shell(root.shell-new-name, root.shell-new-program,
-                                root.shell-new-args, root.shell-new-directory);
+                            root.shell-new-name = ""; root.shell-new-program = "";
+                            root.shell-new-args = ""; root.shell-new-directory = "";
+                            root.shell-edit-id = ""; root.shell-edit-builtin = false;
+                        }
+                    }
+                    PrimaryButton {
+                        text: root.shell-edit-id != ""
+                            ? (root.lang-en ? "Save changes" : "保存修改")
+                            : (root.lang-en ? "Add shell" : "添加终端");
+                        clicked => {
+                            if (root.shell-edit-id != "") {
+                                root.update-shell(root.shell-edit-id, root.shell-new-name,
+                                    root.shell-new-program, root.shell-new-args, root.shell-new-directory);
+                            } else {
+                                root.add-custom-shell(root.shell-new-name, root.shell-new-program,
+                                    root.shell-new-args, root.shell-new-directory);
+                            }
                         }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
+                // Built-in and detected shells (#612): editable and removable;
+                // "Re-scan & reset" forgets every change and detects again.
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.lang-en ? "Built-in and detected" : "内置与自动检测";
+                        color: Theme.text-secondary;
+                        font-size: 12px * Theme.panel-font;
+                        vertical-alignment: center;
+                    }
+                    GhostButton {
+                        text: root.launchers-scanning
+                            ? (root.lang-en ? "Scanning…" : "正在检测…")
+                            : (root.lang-en ? "Re-scan & reset" : "重新检测并恢复");
+                        clicked => { root.reset-launchers("shells"); }
+                    }
+                }
+                Text {
+                    text: root.lang-en
+                        ? "Removed shells leave Quick connect and the + menu. Re-scan & reset brings every built-in shell back as it was found and lists newly installed ones; your own shells below are kept."
+                        : "删除的终端不再出现在快速连接和 + 菜单中。“重新检测并恢复”会把所有内置终端恢复为检测到的原样，并列出新安装的终端；下方自定义终端不受影响。";
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.panel-font;
+                    wrap: word-wrap;
+                }
+                for item in root.builtin-shells : BuiltinLauncherRow {
+                    item: item;
+                    lang-en: root.lang-en;
+                    edit => { root.edit-launcher(item.id); }
+                    set-hidden(hidden) => { root.set-launcher-hidden(item.id, hidden); }
+                }
+                Text {
+                    text: root.lang-en ? "Custom" : "自定义";
+                    color: Theme.text-secondary;
+                    font-size: 12px * Theme.panel-font;
+                }
                 if root.custom-shells.length == 0 : Text {
                     text: root.lang-en ? "No custom shells yet." : "暂无自定义终端。";
                     color: Theme.text-muted;
@@ -2735,6 +2869,10 @@ export component InterfacePanel inherits Rectangle {
                                     + (shell.directory == "" ? "" : "  ·  " + shell.directory);
                                 color: Theme.text-muted; font-size: 11px * Theme.panel-font; overflow: elide;
                             }
+                        }
+                        GhostButton {
+                            text: root.lang-en ? "Edit" : "编辑";
+                            clicked => { root.edit-launcher("system:custom:" + shell.id); }
                         }
                         GhostButton {
                             text: root.lang-en ? "Remove" : "删除";
@@ -2935,6 +3073,16 @@ export component InterfacePanel inherits Rectangle {
                     Rectangle { height: 1px; background: Theme.border-subtle; }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
+                if root.agent-edit-id != "" : Text {
+                    text: root.agent-edit-builtin
+                        ? (root.lang-en
+                            ? "Editing a detected agent. A blank name or command goes back to the original."
+                            : "正在编辑自动检测的智能体。名称或命令留空即恢复原值。")
+                        : (root.lang-en ? "Editing a custom agent." : "正在编辑自定义智能体。");
+                    color: Theme.accent;
+                    font-size: 11px * Theme.panel-font;
+                    wrap: word-wrap;
+                }
                 LabeledInput {
                     label: root.lang-en ? "Display name" : "显示名称";
                     placeholder: "Kiro";
@@ -2963,15 +3111,70 @@ export component InterfacePanel inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: end;
-                    PrimaryButton {
-                        text: root.lang-en ? "Add agent" : "添加智能体";
+                    spacing: 8px;
+                    if root.agent-edit-id != "" : GhostButton {
+                        text: root.lang-en ? "Cancel" : "取消";
                         clicked => {
-                            root.add-custom-agent(root.agent-new-name, root.agent-new-command,
-                                root.agent-new-directory);
+                            root.agent-new-name = ""; root.agent-new-command = "";
+                            root.agent-new-directory = "";
+                            root.agent-edit-id = ""; root.agent-edit-builtin = false;
+                        }
+                    }
+                    PrimaryButton {
+                        text: root.agent-edit-id != ""
+                            ? (root.lang-en ? "Save changes" : "保存修改")
+                            : (root.lang-en ? "Add agent" : "添加智能体");
+                        clicked => {
+                            if (root.agent-edit-id != "") {
+                                root.update-agent(root.agent-edit-id, root.agent-new-name,
+                                    root.agent-new-command, root.agent-new-directory);
+                            } else {
+                                root.add-custom-agent(root.agent-new-name, root.agent-new-command,
+                                    root.agent-new-directory);
+                            }
                         }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
+                // Detected agents (#612): editable and removable; "Re-scan &
+                // reset" forgets every change and detects again.
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.lang-en ? "Detected on this computer" : "本机检测到的智能体";
+                        color: Theme.text-secondary;
+                        font-size: 12px * Theme.panel-font;
+                        vertical-alignment: center;
+                    }
+                    GhostButton {
+                        text: root.launchers-scanning
+                            ? (root.lang-en ? "Scanning…" : "正在检测…")
+                            : (root.lang-en ? "Re-scan & reset" : "重新检测并恢复");
+                        clicked => { root.reset-launchers("agents"); }
+                    }
+                }
+                Text {
+                    text: root.builtin-agents.length == 0
+                        ? (root.lang-en ? "No known agent CLI was found." : "未检测到已知的智能体 CLI。")
+                        : (root.lang-en
+                            ? "Removed agents leave Quick connect and the + menu. Re-scan & reset brings every detected agent back as it was found and lists newly installed ones; your own agents below are kept."
+                            : "删除的智能体不再出现在快速连接和 + 菜单中。“重新检测并恢复”会把所有检测到的智能体恢复原样，并列出新安装的；下方自定义智能体不受影响。");
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.panel-font;
+                    wrap: word-wrap;
+                }
+                for item in root.builtin-agents : BuiltinLauncherRow {
+                    item: item;
+                    lang-en: root.lang-en;
+                    edit => { root.edit-launcher(item.id); }
+                    set-hidden(hidden) => { root.set-launcher-hidden(item.id, hidden); }
+                }
+                Text {
+                    text: root.lang-en ? "Custom" : "自定义";
+                    color: Theme.text-secondary;
+                    font-size: 12px * Theme.panel-font;
+                }
                 if root.custom-agents.length == 0 : Text {
                     text: root.lang-en ? "No custom agents yet." : "暂无自定义智能体。";
                     color: Theme.text-muted;
@@ -2990,6 +3193,10 @@ export component InterfacePanel inherits Rectangle {
                                 text: agent.command + (agent.directory == "" ? "" : "  ·  " + agent.directory);
                                 color: Theme.text-muted; font-size: 11px * Theme.panel-font; overflow: elide;
                             }
+                        }
+                        GhostButton {
+                            text: root.lang-en ? "Edit" : "编辑";
+                            clicked => { root.edit-launcher("agent:custom:" + agent.id); }
                         }
                         GhostButton {
                             text: root.lang-en ? "Remove" : "删除";

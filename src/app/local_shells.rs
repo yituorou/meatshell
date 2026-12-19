@@ -9,11 +9,15 @@
 //! Both appear in the "system" group of Quick connect and in the tab bar's
 //! launch menu. The program is started directly as the tab's shell; unlike a
 //! custom agent nothing is wrapped in PowerShell.
+//!
+//! Built-in and detected shells can be edited or removed too (#612). The
+//! change is stored on top of detection (`LauncherOverride`), and Settings'
+//! "Re-scan & reset" forgets it and detects again.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
-use crate::config::{ConfigStore, CustomShell, Session};
+use crate::config::{ConfigStore, CustomShell, LauncherOverride, Session};
 
 use slint::ComponentHandle as _;
 
@@ -30,9 +34,10 @@ const EXTENSIONS: &[&str] = &[".exe"];
 #[cfg(not(windows))]
 const EXTENSIONS: &[&str] = &[""];
 
-/// Result of the first detection pass, shared by every window. Filled off the
-/// UI thread together with the agent CLIs (see `agents::wire_agent_launchers`).
-static DETECTED: OnceLock<Vec<DetectedShell>> = OnceLock::new();
+/// Result of the last detection pass, shared by every window. Filled off the
+/// UI thread together with the agent CLIs (see `agents::wire_agent_launchers`)
+/// and again by "Re-scan & reset". `None` until the first pass has finished.
+static DETECTED: RwLock<Option<Vec<DetectedShell>>> = RwLock::new(None);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DetectedShell {
@@ -41,9 +46,21 @@ pub(super) struct DetectedShell {
     pub path: PathBuf,
 }
 
-/// Detect once (blocking; call off the UI thread).
-pub(super) fn detect_once() -> &'static [DetectedShell] {
-    DETECTED.get_or_init(detect_shells)
+/// The last detection result, or `None` before the first pass.
+fn detected() -> Option<Vec<DetectedShell>> {
+    DETECTED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Detect now and keep the result (blocking; call off the UI thread).
+pub(super) fn rescan() -> Vec<DetectedShell> {
+    let shells = detect_shells();
+    *DETECTED.write().unwrap_or_else(|e| e.into_inner()) = Some(shells.clone());
+    shells
+}
+
+/// Detect unless a pass has already run (blocking; call off the UI thread).
+pub(super) fn detect_once() -> Vec<DetectedShell> {
+    detected().unwrap_or_else(rescan)
 }
 
 /// Every known extra shell installed here, in menu order.
@@ -231,29 +248,196 @@ fn custom_session(shell: &CustomShell) -> Session {
     session
 }
 
-/// Detected (once detection has finished) then user-defined shells.
+/// Detected (once detection has finished) then user-defined shells, as
+/// detected: `session_models::system_shell_sessions` applies the user's
+/// changes to the whole "system" group.
 pub(super) fn shell_sessions(store: &ConfigStore) -> Vec<Session> {
-    DETECTED
-        .get()
-        .into_iter()
-        .flatten()
+    detected()
+        .unwrap_or_default()
+        .iter()
         .map(detected_session)
         .chain(store.custom_shells().iter().map(custom_session))
         .collect()
 }
 
-/// Names of the detected shells for the Settings page ("" before detection).
-fn detected_summary() -> String {
-    DETECTED
-        .get()
-        .map(|shells| {
-            shells
-                .iter()
-                .map(|s| s.name)
-                .collect::<Vec<_>>()
-                .join(", ")
+/// Shells the user may edit or remove in place (#612): everything in the
+/// "system" group except their own shells and WSL profiles, which have
+/// their own lists.
+pub(super) fn is_builtin_shell(id: &str) -> bool {
+    id.starts_with(ID_PREFIX) && !id.starts_with(CUSTOM_ID_PREFIX) && !id.starts_with("system:wsl:")
+}
+
+fn apply_shell_override(session: &mut Session, change: &LauncherOverride) {
+    if let Some(name) = &change.name {
+        session.name = name.clone();
+    }
+    if let Some(program) = &change.program {
+        session.local_program = program.clone();
+        session.host = program_stem(program);
+    }
+    if let Some(args) = &change.args {
+        session.local_args = crate::terminal::local::split_args(args);
+    }
+    if let Some(dir) = &change.directory {
+        session.local_working_dir = dir.clone();
+    }
+}
+
+/// The "system" group as the user sees it: built-in and detected shells with
+/// their changes applied and the removed ones left out (#612).
+pub(super) fn with_overrides(store: &ConfigStore, sessions: Vec<Session>) -> Vec<Session> {
+    sessions
+        .into_iter()
+        .filter_map(|mut session| {
+            if is_builtin_shell(&session.id) {
+                if let Some(change) = store.launcher_override(&session.id) {
+                    if change.hidden {
+                        return None;
+                    }
+                    apply_shell_override(&mut session, change);
+                }
+            }
+            Some(session)
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// Built-in and detected shells before any change, in menu order.
+fn builtin_shell_defaults(store: &ConfigStore) -> Vec<Session> {
+    let mut sessions = super::session_models::builtin_local_sessions(store.wsl_profiles());
+    sessions.extend(detected().unwrap_or_default().iter().map(detected_session));
+    sessions.retain(|s| is_builtin_shell(&s.id));
+    sessions
+}
+
+/// Arguments as one editable line; `split_args` reads it back. An argument
+/// with spaces or quotes is wrapped in double quotes.
+fn args_text(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains('"') {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The change that turns `default` into what the form holds. A field equal
+/// to the default is not stored, so it keeps following detection; a blank
+/// name or program means "the default".
+fn shell_override_from_form(
+    default: &Session,
+    hidden: bool,
+    name: &str,
+    program: &str,
+    args: &str,
+    directory: &str,
+) -> LauncherOverride {
+    let name = name.trim();
+    let program = program.trim().trim_matches('"');
+    let (args, directory) = (args.trim(), directory.trim());
+    LauncherOverride {
+        hidden,
+        name: (!name.is_empty() && name != default.name).then(|| name.to_string()),
+        program: (!program.is_empty() && program != default.local_program)
+            .then(|| program.to_string()),
+        args: (args != args_text(&default.local_args)).then(|| args.to_string()),
+        directory: (directory != default.local_working_dir).then(|| directory.to_string()),
+    }
+}
+
+/// One-line summary for a Settings row: program (or the built-in's name for
+/// it), arguments and start folder.
+fn shell_detail(session: &Session) -> String {
+    let mut detail = if session.local_program.is_empty() {
+        session.host.clone()
+    } else {
+        session.local_program.clone()
+    };
+    if !session.local_args.is_empty() && !session.local_program.is_empty() {
+        detail.push(' ');
+        detail.push_str(&args_text(&session.local_args));
+    }
+    if !session.local_working_dir.is_empty() {
+        detail.push_str("  ·  ");
+        detail.push_str(&session.local_working_dir);
+    }
+    detail
+}
+
+/// Settings → Local shells' built-in list: every built-in and detected shell,
+/// the removed ones too (so they can be restored).
+fn builtin_shell_rows(store: &ConfigStore) -> Vec<super::BuiltinLauncherInfo> {
+    builtin_shell_defaults(store)
+        .into_iter()
+        .map(|mut session| {
+            let change = store.launcher_override(&session.id).cloned().unwrap_or_default();
+            apply_shell_override(&mut session, &change);
+            super::BuiltinLauncherInfo {
+                id: session.id.clone().into(),
+                name: session.name.clone().into(),
+                detail: shell_detail(&session).into(),
+                hidden: change.hidden,
+                edited: change.name.is_some()
+                    || change.program.is_some()
+                    || change.args.is_some()
+                    || change.directory.is_some(),
+            }
+        })
+        .collect()
+}
+
+/// Fill the Local shells form with shell `id` for editing. False for an
+/// unknown id.
+pub(super) fn load_shell_form(w: &super::AppWindow, store: &ConfigStore, id: &str) -> bool {
+    let (name, program, args, directory, builtin) = if let Some(custom_id) =
+        id.strip_prefix(CUSTOM_ID_PREFIX)
+    {
+        let Some(shell) = store.custom_shells().iter().find(|s| s.id == custom_id) else {
+            return false;
+        };
+        (shell.name.clone(), shell.program.clone(), shell.args.clone(), shell.directory.clone(), false)
+    } else {
+        let Some(mut session) = builtin_shell_defaults(store).into_iter().find(|s| s.id == id) else {
+            return false;
+        };
+        if let Some(change) = store.launcher_override(id) {
+            apply_shell_override(&mut session, change);
+        }
+        let args = args_text(&session.local_args);
+        (session.name, session.local_program, args, session.local_working_dir, true)
+    };
+    w.set_shell_new_name(name.into());
+    w.set_shell_new_program(program.into());
+    w.set_shell_new_args(args.into());
+    w.set_shell_new_directory(directory.into());
+    w.set_shell_edit_builtin(builtin);
+    w.set_shell_edit_id(id.into());
+    true
+}
+
+/// Save the Local shells form over shell `id`. False when nothing was saved.
+fn save_shell_form(
+    store: &mut ConfigStore,
+    id: &str,
+    name: &str,
+    program: &str,
+    args: &str,
+    directory: &str,
+) -> bool {
+    if let Some(custom_id) = id.strip_prefix(CUSTOM_ID_PREFIX) {
+        return store.update_custom_shell(custom_id, name, program, args, directory);
+    }
+    let Some(default) = builtin_shell_defaults(store).into_iter().find(|s| s.id == id) else {
+        return false;
+    };
+    let hidden = store.launcher_override(id).is_some_and(|c| c.hidden);
+    let change = shell_override_from_form(&default, hidden, name, program, args, directory);
+    store.set_launcher_override(id, change);
+    true
 }
 
 /// Push the Settings → Local shells list into one window.
@@ -270,7 +454,17 @@ pub(super) fn refresh_settings(w: &super::AppWindow, store: &ConfigStore) {
         })
         .collect();
     w.set_custom_shells(slint::ModelRc::new(slint::VecModel::from(rows)));
-    w.set_detected_shells(detected_summary().into());
+    w.set_builtin_shells(slint::ModelRc::new(slint::VecModel::from(builtin_shell_rows(store))));
+}
+
+/// Back to an empty "add a shell" form.
+pub(super) fn clear_shell_form(w: &super::AppWindow) {
+    w.set_shell_new_name("".into());
+    w.set_shell_new_program("".into());
+    w.set_shell_new_args("".into());
+    w.set_shell_new_directory("".into());
+    w.set_shell_edit_id("".into());
+    w.set_shell_edit_builtin(false);
 }
 
 /// Settings → Local shells callbacks of one window. Lists are refreshed by
@@ -292,10 +486,28 @@ pub(super) fn wire_custom_shells(ctx: &super::WinCtx) {
             };
             if added {
                 if let Some(w) = weak.upgrade() {
-                    w.set_shell_new_name("".into());
-                    w.set_shell_new_program("".into());
-                    w.set_shell_new_args("".into());
-                    w.set_shell_new_directory("".into());
+                    clear_shell_form(&w);
+                }
+                registry.broadcast_config_changed();
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let store = ctx.store.clone();
+        let registry = ctx.registry.clone();
+        window.on_update_shell(move |id, name, program, args, directory| {
+            let saved = {
+                let mut s = store.borrow_mut();
+                let saved = save_shell_form(&mut s, &id, &name, &program, &args, &directory);
+                if saved {
+                    let _ = s.save();
+                }
+                saved
+            };
+            if saved {
+                if let Some(w) = weak.upgrade() {
+                    clear_shell_form(&w);
                 }
                 registry.broadcast_config_changed();
             }
@@ -382,6 +594,99 @@ mod tests {
         });
         assert!(nu.local_args.is_empty());
         assert_eq!(detected_args("gitbash"), ["--login", "-i"]);
+    }
+
+    fn pwsh_default() -> Session {
+        detected_session(&DetectedShell {
+            key: "pwsh",
+            name: "PowerShell 7",
+            path: PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        })
+    }
+
+    /// #612: an untouched form stores nothing, so the shell keeps following
+    /// detection; only the fields the user changed are kept.
+    #[test]
+    fn unchanged_fields_are_not_stored() {
+        let default = pwsh_default();
+        let args = args_text(&default.local_args);
+        let untouched = shell_override_from_form(
+            &default,
+            false,
+            &default.name,
+            &default.local_program,
+            &args,
+            "",
+        );
+        assert!(untouched.is_empty(), "{untouched:?}");
+        // Blank name / program mean "the default", not "nothing".
+        assert!(shell_override_from_form(&default, false, " ", " ", &args, "").is_empty());
+
+        let renamed = shell_override_from_form(&default, false, "pwsh", "", &args, r"D:\work");
+        assert_eq!(renamed.name.as_deref(), Some("pwsh"));
+        assert_eq!(renamed.program, None);
+        assert_eq!(renamed.args, None);
+        assert_eq!(renamed.directory.as_deref(), Some(r"D:\work"));
+    }
+
+    /// The long pwsh -Command script survives the trip through the form.
+    #[test]
+    fn default_arguments_round_trip_through_the_form() {
+        let default = pwsh_default();
+        let line = args_text(&default.local_args);
+        assert_eq!(crate::terminal::local::split_args(&line), default.local_args);
+    }
+
+    #[test]
+    fn overrides_rename_retarget_and_hide_builtin_shells_only() {
+        let mut store = crate::config::fixture_store(std::env::temp_dir().join("ms-612-shells.json"), Vec::new());
+        let custom = CustomShell {
+            id: "abc".into(),
+            name: "zsh".into(),
+            program: "/usr/bin/zsh".into(),
+            args: String::new(),
+            directory: String::new(),
+        };
+        store.set_launcher_override(
+            "system:pwsh",
+            LauncherOverride {
+                name: Some("pwsh".into()),
+                program: Some(r"D:\tools\pwsh.exe".into()),
+                args: Some("-NoLogo".into()),
+                ..Default::default()
+            },
+        );
+        store.set_launcher_override(
+            "system:nu",
+            LauncherOverride { hidden: true, ..Default::default() },
+        );
+        // Ids outside the built-in set are never changed or hidden here.
+        store.set_launcher_override(
+            "system:custom:abc",
+            LauncherOverride { hidden: true, ..Default::default() },
+        );
+        let nu = detected_session(&DetectedShell {
+            key: "nu",
+            name: "Nushell",
+            path: PathBuf::from("/usr/bin/nu"),
+        });
+        let sessions = with_overrides(&store, vec![pwsh_default(), nu, custom_session(&custom)]);
+        let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["system:pwsh", "system:custom:abc"]);
+        assert_eq!(sessions[0].name, "pwsh");
+        assert_eq!(sessions[0].local_program, r"D:\tools\pwsh.exe");
+        assert_eq!(sessions[0].host, "pwsh");
+        assert_eq!(sessions[0].local_args, ["-NoLogo"]);
+    }
+
+    #[test]
+    fn wsl_profiles_and_custom_shells_are_not_builtin() {
+        assert!(is_builtin_shell("system:powershell"));
+        assert!(is_builtin_shell("system:wsl"));
+        assert!(is_builtin_shell("system:pwsh"));
+        assert!(!is_builtin_shell("system:wsl:1234"));
+        assert!(!is_builtin_shell("system:custom:abc"));
+        assert!(!is_builtin_shell("agent:claude"));
     }
 
     #[test]

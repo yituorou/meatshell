@@ -464,11 +464,12 @@ pub(super) fn quick_connect_builtin_sessions(store: &ConfigStore) -> Vec<Session
 }
 
 /// Every entry of the "system" group: the built-in shells, then the detected
-/// (PowerShell 7, Git Bash, Nushell) and user-defined ones (#533, #538).
+/// (PowerShell 7, Git Bash, Nushell) and user-defined ones (#533, #538),
+/// with the user's edits applied and removed ones left out (#612).
 pub(super) fn system_shell_sessions(store: &ConfigStore) -> Vec<Session> {
     let mut sessions = builtin_local_sessions(store.wsl_profiles());
     sessions.extend(super::local_shells::shell_sessions(store));
-    sessions
+    super::local_shells::with_overrides(store, sessions)
 }
 
 pub(super) fn builtin_local_sessions(wsl_profiles: &[crate::config::WslProfile]) -> Vec<Session> {
