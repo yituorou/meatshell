@@ -310,6 +310,9 @@ export component TabBar inherits Rectangle {
     callback tab-rename-request(string /* tab-id */);
     // Save the ssh connection running in a local tab as a session (#501).
     callback tab-save-session(string /* tab-id */);
+    // 0: no action; 1: disconnect; 2: reconnect.
+    callback tab-serial-action(string /* tab-id */) -> int;
+    callback tab-serial-toggle(string /* tab-id */, int /* action */);
     // Session log from the tab menu (#535): whether the tab is recording now,
     // and start (asks where to save) or stop recording.
     callback tab-log-active(string /* tab-id */) -> bool;
@@ -335,6 +338,7 @@ export component TabBar inherits Rectangle {
     property <string> menu-target-kind;
     property <bool> menu-target-local;
     property <bool> menu-target-logging;
+    property <int> menu-target-serial-action;
 
     height: 36px;
     // The board's strip is the rail's own surface (#0c0f13); only the active
@@ -551,6 +555,7 @@ export component TabBar inherits Rectangle {
                             root.menu-target = tab.id;
                             root.menu-target-kind = tab.kind;
                             root.menu-target-local = tab.local;
+                            root.menu-target-serial-action = root.tab-serial-action(tab.id);
                             root.menu-target-logging = tab.kind == "terminal" && root.tab-log-active(tab.id);
                             root.menu-x = ax - root.absolute-position.x;
                             root.menu-y = ay - root.absolute-position.y;
@@ -701,6 +706,10 @@ export component TabBar inherits Rectangle {
             tab-menu-list := VerticalLayout {
                 padding: 4px;
                 spacing: 1px;
+                if root.menu-target-serial-action != 0 : TabMenuItem {
+                    label: root.menu-target-serial-action == 1 ? @tr("Disconnect") : @tr("Reconnect");
+                    clicked => { root.tab-serial-toggle(root.menu-target, root.menu-target-serial-action); }
+                }
                 TabMenuItem {
                     label: @tr("Duplicate connection");
                     enabled: root.menu-target-kind == "terminal";

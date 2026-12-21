@@ -1582,6 +1582,8 @@ pub(super) fn wire_session_callbacks(
                     user: session.user.clone(),
                     session_id: id.clone(),
                     state: 0,
+                    serial_session: (session.kind == SessionKind::Serial)
+                        .then(|| Arc::new(session.clone())),
                     is_local: session.kind == SessionKind::Local,
                     ..Default::default()
                 },

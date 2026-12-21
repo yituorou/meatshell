@@ -75,8 +75,20 @@ fn closed_event_discards_stale_output_backlog() {
         SessionEvent::Output("stale-after-close".into()),
     ];
 
-    let closed = take_closed_event(&mut events);
+    let closed = take_closed_event(&mut events, false);
 
     assert!(matches!(closed, Some(SessionEvent::Closed(reason)) if reason == "connection closed"));
     assert!(events.is_empty());
+}
+
+#[test]
+fn serial_close_leaves_the_final_output_in_fifo_order() {
+    let mut events = vec![
+        SessionEvent::Output("boot complete".into()),
+        SessionEvent::Closed("serial port closed".into()),
+    ];
+
+    assert!(take_closed_event(&mut events, true).is_none());
+    assert!(matches!(&events[..], [SessionEvent::Output(text), SessionEvent::Closed(_)]
+        if text == "boot complete"));
 }
