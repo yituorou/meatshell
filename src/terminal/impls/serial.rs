@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serialport::{DataBits, FlowControl, Parity, StopBits};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
+    oneshot,
+};
 
 use crate::config::Session;
 use crate::i18n::t;
@@ -33,11 +36,12 @@ pub fn spawn_serial_session(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (evt_tx, evt_rx) = mpsc::unbounded_channel::<SessionEvent>();
 
-    let evt_for_task = evt_tx.clone();
     let join = runtime.spawn(async move {
-        if let Err(err) = run_serial(session, cmd_rx, evt_for_task.clone()).await {
-            let _ = evt_for_task.send(SessionEvent::Closed(format!("{err:#}")));
-        }
+        let reason = match run_serial(session, cmd_rx, evt_tx.clone()).await {
+            Ok(()) => t("串口已关闭", "serial port closed").into(),
+            Err(err) => format!("{err:#}"),
+        };
+        let _ = evt_tx.send(SessionEvent::Closed(reason));
     });
 
     (
@@ -84,7 +88,7 @@ fn parse_flow(s: &str) -> FlowControl {
 
 async fn run_serial(
     session: Session,
-    mut commands: UnboundedReceiver<SessionCommand>,
+    commands: UnboundedReceiver<SessionCommand>,
     events: UnboundedSender<SessionEvent>,
 ) -> Result<()> {
     let port_name = session.serial_port.trim().to_string();
@@ -144,6 +148,15 @@ async fn run_serial(
         session.stop_bits,
     )));
 
+    run_serial_io(port, &session.encoding, commands, events).await
+}
+
+async fn run_serial_io(
+    port: impl SerialIo + Send + 'static,
+    encoding: &str,
+    mut commands: UnboundedReceiver<SessionCommand>,
+    events: UnboundedSender<SessionEvent>,
+) -> Result<()> {
     // --- Port I/O thread ----------------------------------------------------
     let running = Arc::new(AtomicBool::new(true));
     let io_running = running.clone();
@@ -151,22 +164,32 @@ async fn run_serial(
     let (write_tx, write_rx) = std_mpsc::channel::<Vec<u8>>();
     // Per-session character set (#435): many consoles (switches, PLCs) emit
     // GBK. Stateful, so a multibyte char split across reads survives.
-    let mut decoder = crate::terminal::TerminalEncoding::new(&session.encoding);
-    let encoder = crate::terminal::TerminalEncoding::new(&session.encoding);
-    let io_handle = std::thread::spawn(move || {
+    let mut decoder = crate::terminal::TerminalEncoding::new(encoding);
+    let encoder = crate::terminal::TerminalEncoding::new(encoding);
+    let (finished_tx, mut finished_rx) = oneshot::channel();
+    std::thread::spawn(move || {
         let mut port = port;
         let result = pump_serial(&mut port, &write_rx, &io_running, |bytes| {
             let text = decoder.decode(bytes);
             text.is_empty() || io_events.send(SessionEvent::Output(text)).is_ok()
         });
-        if let Err(message) = result {
-            let _ = io_events.send(SessionEvent::Closed(message));
-        }
+        // Both a requested stop and an I/O error must release the actual
+        // handle before the UI is allowed to reconnect.
+        drop(port);
+        let _ = finished_tx.send(result);
     });
 
     // --- Command pump -------------------------------------------------------
     let mut interrupt_epoch = 0u64;
-    while let Some(cmd) = commands.recv().await {
+    let stopped = loop {
+        let cmd = tokio::select! {
+            biased;
+            result = &mut finished_rx => break Some(result),
+            cmd = commands.recv() => cmd,
+        };
+        let Some(cmd) = cmd else {
+            break None;
+        };
         match cmd {
             SessionCommand::RawInput(bytes) => {
                 // Never log keystroke bytes — they can be passwords (#15).
@@ -176,7 +199,7 @@ async fn run_serial(
                 // own blocking write, so held keys queued up and kept acting
                 // after release (#534). The I/O thread writes them in order.
                 if write_tx.send(encoder.encode(&bytes)).is_err() {
-                    break; // I/O thread ended (and reported why).
+                    break None; // Wait for the I/O thread to report why.
                 }
                 if is_interrupt {
                     interrupt_epoch = interrupt_epoch.saturating_add(1);
@@ -189,7 +212,7 @@ async fn run_serial(
                 }
                 tracing::debug!("serial terminal reply len={} bytes", bytes.len());
                 if write_tx.send(encoder.encode(&bytes)).is_err() {
-                    break;
+                    break None;
                 }
             }
             // A serial line has no window size; nothing to propagate.
@@ -210,18 +233,19 @@ async fn run_serial(
                     .into(),
                 });
             }
-            SessionCommand::Close => break,
+            SessionCommand::Close => break None,
         }
-    }
+    };
 
-    // Stop the I/O thread and wait for it to finish.
     running.store(false, Ordering::Relaxed);
     drop(write_tx);
-    let _ = tokio::task::spawn_blocking(move || io_handle.join()).await;
-    let _ = events.send(SessionEvent::Closed(
-        t("串口已关闭", "serial port closed").into(),
-    ));
-    Ok(())
+    let stopped = match stopped {
+        Some(result) => result,
+        None => finished_rx.await,
+    };
+    stopped
+        .context("serial I/O thread panicked")?
+        .map_err(anyhow::Error::msg)
 }
 
 /// Single-letter parity tag for the status line (8N1 style).
@@ -288,7 +312,7 @@ fn pump_serial<P: SerialIo>(
     let mut last_activity = Instant::now();
     while running.load(Ordering::Relaxed) {
         // 1. Everything the user typed, in order.
-        loop {
+        while running.load(Ordering::Relaxed) {
             match writes.try_recv() {
                 Ok(bytes) => {
                     write_fully(port, &bytes, running)?;
@@ -299,6 +323,9 @@ fn pump_serial<P: SerialIo>(
             }
         }
 
+        if !running.load(Ordering::Relaxed) {
+            break;
+        }
         // 2. Only bytes that have already arrived.
         let pending = port.available().map_err(|e| read_error(&e))?;
         if pending > 0 {
@@ -414,6 +441,92 @@ mod pump_tests {
             line.incoming.extend(buf.iter().copied());
             Ok(buf.len())
         }
+    }
+
+    struct TrackedPort {
+        port: FakePort,
+        released: Arc<AtomicBool>,
+        unplugged: bool,
+    }
+
+    impl Drop for TrackedPort {
+        fn drop(&mut self) {
+            self.released.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl SerialIo for TrackedPort {
+        fn available(&mut self) -> std::io::Result<usize> {
+            if self.unplugged {
+                return Err(std::io::ErrorKind::NotConnected.into());
+            }
+            self.port.available()
+        }
+
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.port.read(buf)
+        }
+
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.port.write(buf)
+        }
+    }
+
+    #[tokio::test]
+    async fn close_releases_the_port_after_delivering_device_output() {
+        let port = FakePort::default();
+        port.0.lock().unwrap().incoming.extend(b"boot complete");
+        let released = Arc::new(AtomicBool::new(false));
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (events, mut capture) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_serial_io(
+            TrackedPort {
+                port,
+                released: released.clone(),
+                unplugged: false,
+            },
+            "utf-8",
+            rx,
+            events,
+        ));
+        let event = tokio::time::timeout(Duration::from_secs(2), capture.recv())
+            .await
+            .unwrap();
+        assert!(matches!(event, Some(SessionEvent::Output(text)) if text == "boot complete"));
+        assert!(!released.load(Ordering::Relaxed));
+
+        commands.send(SessionCommand::Close).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(released.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn device_error_releases_the_port_without_waiting_for_a_command() {
+        let released = Arc::new(AtomicBool::new(false));
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (events, _capture) = mpsc::unbounded_channel();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_serial_io(
+                TrackedPort {
+                    port: FakePort::default(),
+                    released: released.clone(),
+                    unplugged: true,
+                },
+                "utf-8",
+                rx,
+                events,
+            ),
+        )
+        .await
+        .expect("device error must end the session even if the UI holds the sender");
+        assert!(result.is_err());
+        assert!(released.load(Ordering::Relaxed));
+        drop(commands);
     }
 
     fn spawn_pump(

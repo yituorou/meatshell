@@ -21,6 +21,22 @@ The separate default-feature `cargo check` is required: headless builds exclude
 the desktop controller and do not validate its Rust/Slint integration. Desktop
 end-to-end/manual testing is still useful for platform-specific focus and fonts.
 
+## Serial disconnect and reconnect (desktop)
+
+With a real or virtual serial device, open a serial tab and capture enough text
+for scrollback. Right-click the tab and choose **Disconnect** while the device is
+still sending. Once the status says disconnected, a second application should
+be able to open the same port. The original tab should still show the captured
+output, including the last received lines, and support scrolling and copying.
+
+Release the port from the other application, then choose **Reconnect** from the
+same tab (or press Enter in its terminal). Verify that it uses the original
+serial settings even if the saved profile was edited, and that new device output
+continues in the same terminal without clearing its earlier output. Repeat with
+the port still occupied: the reconnect error should leave the tab and capture
+intact so the operation can be retried. **Close tab** should remove the tab and
+release the port regardless of connection state.
+
 ## Loopback SSH/SFTP checks
 
 Install the test dependency `paramiko` (and its `cryptography` dependency), then:

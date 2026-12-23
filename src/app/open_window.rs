@@ -736,6 +736,7 @@ pub(super) fn open_window(
         splitters_model.clone(),
         handles.clone(),
         bufs.clone(),
+        tab_statuses.clone(),
         render_gates.clone(),
         sftp_handles.clone(),
         sftp_last_cwd.clone(),
@@ -761,30 +762,32 @@ pub(super) fn open_window(
         },
         sftp_handles.clone(),
     );
+    let connect_ctx = Rc::new(ConnectCtx {
+        weak: window.as_weak(),
+        editor: editor_win.as_weak(),
+        window_id,
+        runtime: runtime.clone(),
+        handles: handles.clone(),
+        sftp_handles: sftp_handles.clone(),
+        sftp_last_cwd: sftp_last_cwd.clone(),
+        bufs: bufs.clone(),
+        render_gates: render_gates.clone(),
+        tab_statuses: tab_statuses.clone(),
+        local_snap: local_snap.clone(),
+        local_net_hist: local_net_hist.clone(),
+        last_term_size: last_term_size.clone(),
+        sftp_follow_cd: sftp_follow_cd.clone(),
+        store: store.clone(),
+        tab_routes: core.tab_routes.clone(),
+    });
+    wire_serial_tab_actions(&window, connect_ctx.clone());
     wire_key_input(
         &window,
         handles.clone(),
         bufs.clone(),
         last_term_size.clone(),
         store.clone(),
-        ConnectCtx {
-            weak: window.as_weak(),
-            editor: editor_win.as_weak(),
-            window_id,
-            runtime: runtime.clone(),
-            handles: handles.clone(),
-            sftp_handles: sftp_handles.clone(),
-            sftp_last_cwd: sftp_last_cwd.clone(),
-            bufs: bufs.clone(),
-            render_gates: render_gates.clone(),
-            tab_statuses: tab_statuses.clone(),
-            local_snap: local_snap.clone(),
-            local_net_hist: local_net_hist.clone(),
-            last_term_size: last_term_size.clone(),
-            sftp_follow_cd: sftp_follow_cd.clone(),
-            store: store.clone(),
-            tab_routes: core.tab_routes.clone(),
-        },
+        connect_ctx,
     );
 
     // --- Window activity, for idle-CPU throttling (#127) ----------------
