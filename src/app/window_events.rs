@@ -47,6 +47,122 @@ pub(super) fn install_window_event_hook(
         let ev_ds = dock_stacks.clone();
         let ev_window_size_tracking_ready = window_size_tracking_ready.clone();
         let ev_pending_window_size_restore = pending_window_size_restore.clone();
+        let restore_in_flight = Rc::new(Cell::new(false));
+        let restore_attempts = Rc::new(Cell::new(0u8));
+
+        // Run size restoration on the next event-loop tick instead of
+        // synchronously inside `on_winit_window_event`: Slint invokes
+        // `window_event_filter` *before* its own `WinitWindowEvent::Resized`
+        // and `ScaleFactorChanged` handlers, so resizing synchronously inside
+        // the filter gets overwritten by the in-flight `Resized(old_size)` arm
+        // immediately afterwards (#286).
+        let schedule_size_restore = {
+            let weak = window.as_weak();
+            let pending = pending_window_size_restore.clone();
+            let ready = window_size_tracking_ready.clone();
+            let in_flight = restore_in_flight.clone();
+            let attempts = restore_attempts.clone();
+            move || {
+                if ready.get() || in_flight.replace(true) {
+                    return;
+                }
+                let weak = weak.clone();
+                let pending = pending.clone();
+                let ready = ready.clone();
+                let in_flight = in_flight.clone();
+                let attempts = attempts.clone();
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    in_flight.set(false);
+                    if ready.get() {
+                        return;
+                    }
+                    let Some(win) = weak.upgrade() else { return };
+                    let Some(preferred) = pending.get() else {
+                        ready.set(true);
+                        return;
+                    };
+                    let (maxed, fullscreen, scale) = win
+                        .window()
+                        .with_winit_window(|ww| {
+                            (
+                                ww.is_maximized(),
+                                ww.fullscreen().is_some(),
+                                ww.scale_factor().max(0.01) as f32,
+                            )
+                        })
+                        .unwrap_or((false, false, win.window().scale_factor().max(0.01)));
+                    if maxed || fullscreen {
+                        pending.set(None);
+                        ready.set(true);
+                        return;
+                    }
+                    let try_no = attempts.get().saturating_add(1);
+                    attempts.set(try_no);
+                    if let Some((target, has_monitor)) =
+                        clamp_window_size_to_monitor(&win.window(), Some(preferred))
+                    {
+                        let sz = win.window().size();
+                        let actual = (sz.width as f32 / scale, sz.height as f32 / scale);
+                        tracing::info!(
+                            "[WINDOW_SIZE] restore attempt={} saved={:.0}x{:.0} \
+                             target={:.0}x{:.0} actual={:.0}x{:.0} scale={:.2} monitor={}",
+                            try_no,
+                            preferred.0,
+                            preferred.1,
+                            target.0,
+                            target.1,
+                            actual.0,
+                            actual.1,
+                            scale,
+                            has_monitor,
+                        );
+                        let matched = (actual.0 - target.0).abs() <= 2.0
+                            && (actual.1 - target.1).abs() <= 2.0;
+                        // Wait until a monitor (and its fractional scale on
+                        // Wayland) is known before locking in `ready`, unless
+                        // we have already retried several times (e.g. tiling
+                        // compositor / forced window rule).
+                        if (has_monitor && matched) || try_no >= 3 {
+                            pending.set(None);
+                            ready.set(true);
+                            tracing::info!(
+                                "[WINDOW_SIZE] restore settled at {:.0}x{:.0} (attempt {})",
+                                actual.0,
+                                actual.1,
+                                try_no,
+                            );
+                        }
+                    } else if try_no >= 3 {
+                        pending.set(None);
+                        ready.set(true);
+                    }
+                });
+            }
+        };
+        let schedule_on_focus = schedule_size_restore.clone();
+        let schedule_on_scale = schedule_size_restore.clone();
+        let schedule_on_resize = schedule_size_restore;
+
+        // Fallback so unfocused / headless Wayland startups still unlock user
+        // resize tracking even if no Focus event arrives.
+        {
+            let trigger = schedule_on_focus.clone();
+            let ready = window_size_tracking_ready.clone();
+            let pending = pending_window_size_restore.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
+                if !ready.get() {
+                    if pending.get().is_some() {
+                        trigger();
+                    }
+                    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+                        if !ready.get() {
+                            pending.set(None);
+                            ready.set(true);
+                        }
+                    });
+                }
+            });
+        }
         let mut last_cursor_logical: Option<(f32, f32)> = None;
         // Items of one OS drop, gathered so the drop is handled once (#572).
         let pending_drop = Rc::new(RefCell::new(PendingDrop::default()));
@@ -262,36 +378,13 @@ pub(super) fn install_window_event_hook(
                             slint_window.with_winit_window(|window| window.set_ime_allowed(true));
 
                             // Some window managers deliver the first Resized event
-                            // before the native window belongs to a monitor. Focus
-                            // is a reliable second opportunity to seed restoration;
-                            // request_inner_size will produce the Resized event that
-                            // verifies the native window actually reached the target.
-                            if !ev_window_size_tracking_ready.get() {
-                                if let Some(win) = weak.upgrade() {
-                                    if is_wayland_window(&win.window()) {
-                                        ev_pending_window_size_restore.set(None);
-                                        ev_window_size_tracking_ready.set(true);
-                                        tracing::info!(
-                                        "[WINDOW_SIZE] skipped persisted-size restore on Wayland"
-                                    );
-                                    } else if let Some(preferred) =
-                                        ev_pending_window_size_restore.get()
-                                    {
-                                        if let Some(target) = clamp_window_size_to_monitor(
-                                            &win.window(),
-                                            Some(preferred),
-                                        ) {
-                                            tracing::info!(
-                                                "[WINDOW_SIZE] focus retry saved={:.0}x{:.0} \
-                                             target={:.0}x{:.0}",
-                                                preferred.0,
-                                                preferred.1,
-                                                target.0,
-                                                target.1,
-                                            );
-                                        }
-                                    }
-                                }
+                            // before the native window belongs to a monitor (or on
+                            // Wayland before wl_surface::enter / fractional scale).
+                            // Focus is a reliable opportunity to finalize restoration.
+                            if !ev_window_size_tracking_ready.get()
+                                && ev_pending_window_size_restore.get().is_some()
+                            {
+                                schedule_on_focus();
                             }
                             refresh_revealed_main_window(weak.clone());
                         }
@@ -304,6 +397,15 @@ pub(super) fn install_window_event_hook(
                         }
                     }
                     WEvent::ScaleFactorChanged { .. } => {
+                        // On Wayland with fractional scaling (e.g. 1.5x), the
+                        // real scale factor arrives asynchronously after surface
+                        // creation; re-verify the target logical size once Slint
+                        // finishes processing ScaleFactorChanged.
+                        if !ev_window_size_tracking_ready.get()
+                            && ev_pending_window_size_restore.get().is_some()
+                        {
+                            schedule_on_scale();
+                        }
                         // Moving a maximized frameless window between mixed-DPI
                         // monitors can leave Win11 reporting "maximized" while the
                         // native rectangle/render surface still has the old size.
@@ -317,12 +419,26 @@ pub(super) fn install_window_event_hook(
                         // Keep the maximize/restore icon (and resize-edge gating) in
                         // sync when the OS changes the window state (#119).
                         if let Some(win) = weak.upgrade() {
-                            let (maxed, fullscreen) = win
+                            let (maxed, fullscreen, winit_scale, has_monitor) = win
                                 .window()
                                 .with_winit_window(|ww| {
-                                    (ww.is_maximized(), ww.fullscreen().is_some())
+                                    let mon = ww
+                                        .current_monitor()
+                                        .or_else(|| ww.primary_monitor())
+                                        .or_else(|| ww.available_monitors().next());
+                                    (
+                                        ww.is_maximized(),
+                                        ww.fullscreen().is_some(),
+                                        ww.scale_factor().max(0.01) as f32,
+                                        mon.is_some(),
+                                    )
                                 })
-                                .unwrap_or((false, false));
+                                .unwrap_or((
+                                    false,
+                                    false,
+                                    win.window().scale_factor().max(0.01),
+                                    false,
+                                ));
                             win.set_window_maximized(maxed);
                             // The OS can leave fullscreen on its own (macOS
                             // green button / gesture): drop the chromeless
@@ -330,57 +446,30 @@ pub(super) fn install_window_event_hook(
                             if win.get_term_fullscreen() && !fullscreen {
                                 set_term_fullscreen(&win, false);
                             }
-                            if !ev_window_size_tracking_ready.get()
-                                && is_wayland_window(&win.window())
-                            {
-                                // The configure size in this event is authoritative
-                                // on Wayland. Accept and persist that actual size;
-                                // never chase the advisory saved size (#286).
-                                ev_pending_window_size_restore.set(None);
-                                ev_window_size_tracking_ready.set(true);
-                                tracing::info!(
-                                    "[WINDOW_SIZE] accepted compositor size {}x{} on Wayland",
-                                    size.width,
-                                    size.height
-                                );
-                            }
                             if !ev_window_size_tracking_ready.get() {
-                                if let Some(preferred) = ev_pending_window_size_restore.get() {
-                                    let scale = win.window().scale_factor().max(0.01);
-                                    let actual =
-                                        (size.width as f32 / scale, size.height as f32 / scale);
-                                    if let Some(target) =
-                                        clamp_window_size_to_monitor(&win.window(), Some(preferred))
+                                if maxed || fullscreen {
+                                    ev_pending_window_size_restore.set(None);
+                                    ev_window_size_tracking_ready.set(true);
+                                } else if let Some(preferred) = ev_pending_window_size_restore.get()
+                                {
+                                    let actual = (
+                                        size.width as f32 / winit_scale,
+                                        size.height as f32 / winit_scale,
+                                    );
+                                    if has_monitor
+                                        && (actual.0 - preferred.0).abs() <= 2.0
+                                        && (actual.1 - preferred.1).abs() <= 2.0
                                     {
+                                        ev_pending_window_size_restore.set(None);
+                                        ev_window_size_tracking_ready.set(true);
                                         tracing::info!(
-                                            "[WINDOW_SIZE] restore requested saved={:.0}x{:.0} \
-                                         target={:.0}x{:.0} actual={:.0}x{:.0} scale={:.2}",
-                                            preferred.0,
-                                            preferred.1,
-                                            target.0,
-                                            target.1,
+                                            "[WINDOW_SIZE] restore settled at {:.0}x{:.0} (scale {:.2})",
                                             actual.0,
                                             actual.1,
-                                            scale,
+                                            winit_scale,
                                         );
-                                        if (actual.0 - target.0).abs() <= 2.0
-                                            && (actual.1 - target.1).abs() <= 2.0
-                                        {
-                                            ev_pending_window_size_restore.set(None);
-                                            ev_window_size_tracking_ready.set(true);
-                                            tracing::info!(
-                                                "[WINDOW_SIZE] restore settled at {:.0}x{:.0}",
-                                                actual.0,
-                                                actual.1
-                                            );
-                                        }
                                     } else {
-                                        tracing::warn!(
-                                            "[WINDOW_SIZE] restore deferred: no monitor available \
-                                         saved={:.0}x{:.0}",
-                                            preferred.0,
-                                            preferred.1,
-                                        );
+                                        schedule_on_resize();
                                     }
                                 } else {
                                     // First run: accept the initialized size as the
@@ -400,9 +489,8 @@ pub(super) fn install_window_event_hook(
                                 && !fullscreen
                                 && !minimized
                             {
-                                let scale = win.window().scale_factor().max(0.01);
-                                let width = size.width as f32 / scale;
-                                let height = size.height as f32 / scale;
+                                let width = size.width as f32 / winit_scale;
+                                let height = size.height as f32 / winit_scale;
                                 if width > 200.0 && height > 200.0 {
                                     ev_store.borrow_mut().set_window_size(width, height);
                                     tracing::debug!(

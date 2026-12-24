@@ -350,10 +350,17 @@ pub(super) fn open_window(
             let span = (0..pm2.row_count())
                 .filter_map(|i| pm2.row_data(i))
                 .filter(|p| p.edge.as_str() == edge)
-                .map(|p| if side { (p.y, p.y + p.h) } else { (p.x, p.x + p.w) })
+                .map(|p| {
+                    if side {
+                        (p.y, p.y + p.h)
+                    } else {
+                        (p.x, p.x + p.w)
+                    }
+                })
                 .reduce(|(a0, a1), (b0, b1)| (a0.min(b0), a1.max(b1)))
                 .map(|(start, end)| (start, end - start));
-            let ratio = crate::app::dock_stacks::split_ratio_at(pos, span, if side { h } else { w });
+            let ratio =
+                crate::app::dock_stacks::split_ratio_at(pos, span, if side { h } else { w });
             {
                 let mut lay = ds2.borrow_mut();
                 lay.set_ratio(&edge, index as usize, ratio);
@@ -889,6 +896,15 @@ pub(super) fn open_window(
                 None => center_window(&w),
             }
         });
+    }
+
+    // Seed the explicit logical size *before* `window.show()` creates the
+    // native surface so winit/Wayland builds the initial surface at the saved
+    // dimensions instead of `preferred-width`/`preferred-height` (1440×900).
+    if let Some((ww, wh)) = pending_window_size_restore.get() {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(ww.max(720.0), wh.max(420.0)));
     }
 
     // The old entry point was window.run(), which shows the window before

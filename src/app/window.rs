@@ -174,64 +174,99 @@ pub(super) fn setup_linux_platform(renderer_mode: &str) {
     }
 }
 
+pub(super) fn compute_clamped_window_size(
+    want_w: f32,
+    want_h: f32,
+    monitor_logical: Option<(f32, f32)>,
+) -> (f32, f32) {
+    match monitor_logical {
+        Some((mon_w, mon_h)) => {
+            let max_w = (mon_w - 16.0).max(1.0);
+            let max_h = (mon_h - 16.0).max(1.0);
+            let min_w = 720.0_f32.min(max_w);
+            let min_h = 420.0_f32.min(max_h);
+            (want_w.clamp(min_w, max_w), want_h.clamp(min_h, max_h))
+        }
+        None => (want_w.clamp(720.0, 8192.0), want_h.clamp(420.0, 8192.0)),
+    }
+}
+
+/// Returns `(target_logical_size, has_monitor)` when a size check/clamp could run.
 pub(super) fn clamp_window_size_to_monitor(
     window: &slint::Window,
     preferred: Option<(f32, f32)>,
-) -> Option<(f32, f32)> {
-    use i_slint_backend_winit::winit::dpi::{LogicalPosition, LogicalSize};
+) -> Option<((f32, f32), bool)> {
+    use i_slint_backend_winit::winit::dpi::LogicalPosition;
 
-    window.with_winit_window(|ww| {
-        #[cfg(target_os = "linux")]
-        {
-            use i_slint_backend_winit::winit::platform::wayland::WindowExtWayland;
-
-            // Wayland compositors own the final surface size. A
-            // request_inner_size call is only advisory and KWin may configure a
-            // different size, leaving Slint's rendered and input geometries out
-            // of sync (#286). Let the compositor choose the startup size.
-            if ww.xdg_toplevel().is_some() {
-                return None;
-            }
-        }
-
+    let is_wayland = is_wayland_window(window);
+    let plan = window.with_winit_window(|ww| {
         let scale = ww.scale_factor().max(0.01);
-        // Before `Window::run()` makes the native window visible, winit often
-        // has no current monitor yet. Falling back to the primary monitor lets
-        // the persisted size actually apply during startup (#278).
-        let monitor = ww.current_monitor().or_else(|| ww.primary_monitor())?;
-        let monitor_size = monitor.size();
-        let monitor_pos = monitor.position();
-        let max_w = (monitor_size.width as f64 / scale - 16.0).max(1.0) as f32;
-        let max_h = (monitor_size.height as f64 / scale - 16.0).max(1.0) as f32;
-        let min_w = 720.0_f32.min(max_w);
-        let min_h = 420.0_f32.min(max_h);
         let current = ww.inner_size();
         let current_w = (current.width as f64 / scale) as f32;
         let current_h = (current.height as f64 / scale) as f32;
         let (want_w, want_h) = preferred.unwrap_or((current_w, current_h));
-        let target_w = want_w.clamp(min_w, max_w);
-        let target_h = want_h.clamp(min_h, max_h);
 
-        if (target_w - current_w).abs() > 0.5
-            || (target_h - current_h).abs() > 0.5
-            || preferred.is_some()
+        // Before `Window::show()` maps the native window (or on Wayland before
+        // `wl_surface::enter` arrives), `current_monitor()` may be `None` and
+        // Wayland has no `primary_monitor()`. Fall back to `available_monitors()`,
+        // and on Wayland still allow clamping against sane bounds because the
+        // compositor enforces `xdg_toplevel::configure` bounds itself.
+        let monitor = ww
+            .current_monitor()
+            .or_else(|| ww.primary_monitor())
+            .or_else(|| ww.available_monitors().next());
+        if monitor.is_none() && !is_wayland {
+            return None;
+        }
+
+        let has_monitor = monitor.is_some();
+        let monitor_logical = monitor.as_ref().map(|m| {
+            let sz = m.size();
+            (
+                (sz.width as f64 / scale) as f32,
+                (sz.height as f64 / scale) as f32,
+            )
+        });
+        let (target_w, target_h) = compute_clamped_window_size(want_w, want_h, monitor_logical);
+        let need_resize = (target_w - current_w).abs() > 0.5 || (target_h - current_h).abs() > 0.5;
+
+        let recenter = if !is_wayland
+            && ((target_w - want_w).abs() > 0.5 || (target_h - want_h).abs() > 0.5)
         {
-            let _ = ww.request_inner_size(LogicalSize::new(target_w as f64, target_h as f64));
-        }
+            monitor.as_ref().map(|m| {
+                let sz = m.size();
+                let pos = m.position();
+                let mon_w = sz.width as f64 / scale;
+                let mon_h = sz.height as f64 / scale;
+                let mon_x = pos.x as f64 / scale;
+                let mon_y = pos.y as f64 / scale;
+                LogicalPosition::new(
+                    mon_x + (mon_w - target_w as f64).max(0.0) / 2.0,
+                    mon_y + (mon_h - target_h as f64).max(0.0) / 2.0,
+                )
+            })
+        } else {
+            None
+        };
 
-        if (target_w - want_w).abs() > 0.5 || (target_h - want_h).abs() > 0.5 {
-            let mon_w = monitor_size.width as f64 / scale;
-            let mon_h = monitor_size.height as f64 / scale;
-            let mon_x = monitor_pos.x as f64 / scale;
-            let mon_y = monitor_pos.y as f64 / scale;
-            ww.set_outer_position(LogicalPosition::new(
-                mon_x + (mon_w - target_w as f64).max(0.0) / 2.0,
-                mon_y + (mon_h - target_h as f64).max(0.0) / 2.0,
-            ));
-        }
+        Some((target_w, target_h, has_monitor, need_resize, recenter))
+    })??;
 
-        Some((target_w, target_h))
-    })?
+    let (target_w, target_h, has_monitor, need_resize, recenter) = plan;
+    if need_resize {
+        // Must go through `slint::Window::set_size` (outside `with_winit_window`
+        // and never via raw `ww.request_inner_size`): on Wayland
+        // `request_inner_size` updates the surface synchronously without
+        // emitting `Resized`, and only `slint::Window::set_size` calls
+        // `WinitWindowAdapter::resize_event` so the EGL/FemtoVG render surface
+        // and pointer hit-testing stay aligned (#286).
+        window.set_size(slint::LogicalSize::new(target_w, target_h));
+    }
+    if let Some(pos) = recenter {
+        window.with_winit_window(|ww| ww.set_outer_position(pos));
+    }
+
+    Some(((target_w, target_h), has_monitor))
 }
 
 #[cfg(target_os = "linux")]

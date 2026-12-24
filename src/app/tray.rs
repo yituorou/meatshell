@@ -69,8 +69,20 @@ fn restore_window(core: &Rc<AppCore>) {
         .values()
         .map(|state| state.main_win.clone())
         .collect();
+    let saved_size = {
+        let (ww, wh) = core.store.borrow().window_size();
+        (ww > 0.0 && wh > 0.0).then_some((ww.max(720.0), wh.max(420.0)))
+    };
     for window in &windows {
         if !window.window().is_visible() {
+            // On Wayland, `hide()` destroys the `xdg_toplevel` and stores the
+            // last physical size; re-seeding the logical size before `show()`
+            // prevents fractional-scale drift when the surface is recreated.
+            if !window.get_window_maximized() && !window.get_term_fullscreen() {
+                if let Some((ww, wh)) = saved_size {
+                    window.window().set_size(slint::LogicalSize::new(ww, wh));
+                }
+            }
             if let Err(error) = window.show() {
                 tracing::warn!("failed to restore window from tray: {error}");
             }
