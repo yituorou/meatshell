@@ -61,7 +61,7 @@ pub(super) fn wire_key_input(
     bufs: TermBuffers,
     last_term_size: Arc<Mutex<(u32, u32)>>,
     store: Rc<RefCell<ConfigStore>>,
-    ctx: ConnectCtx,
+    ctx: Rc<ConnectCtx>,
 ) {
     // For pasting images / copied files (#605); taken before `ctx` moves.
     let paste_sftp_handles = ctx.sftp_handles.clone();
@@ -551,25 +551,24 @@ pub(super) fn wire_key_input(
             // ── Enter on a disconnected tab → reconnect in place (#79) ──────
             // FinalShell-style: the tab shows "连接已断开,按 Enter 重新连接";
             // pressing Enter re-spawns the shell + SFTP workers in the SAME tab
-            // with a fresh screen instead of forcing the user to open a new one.
+            // instead of forcing the user to open a new one. Serial keeps its screen.
             if key.as_str() == "\n" && !ctrl && !alt {
+                if reconnect_serial_tab(tab_id.as_str(), &ctx) {
+                    return;
+                }
                 let dead_session = {
                     let statuses = ctx.tab_statuses.lock().unwrap();
                     statuses
                         .get(tab_id.as_str())
-                        .filter(|st| st.state == 2)
+                        .filter(|st| st.state == 2 && st.serial_session.is_none())
                         .map(|st| st.session_id.clone())
                 };
                 if let Some(session_id) = dead_session {
                     let Some(session) = store.borrow().get(&session_id).cloned() else {
                         return;
                     };
-                    // Drop the dead shell/SFTP handles for this tab. Tell the
-                    // worker to stop instead of only dropping the sender: for a
-                    // serial tab that closes the COM port deterministically
-                    // *before* the replacement is spawned below, so the reopen
-                    // cannot fail with "port busy" and leave every later Enter
-                    // press retrying a reconnect that can never succeed (#619).
+                    // Tell the previous shell/SFTP workers to stop rather than
+                    // just dropping their senders, which can have other owners.
                     if let Some(handle) = ctx.handles.borrow_mut().remove(tab_id.as_str()) {
                         handle.close();
                     }

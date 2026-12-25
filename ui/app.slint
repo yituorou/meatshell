@@ -1596,6 +1596,8 @@ export component AppWindow inherits Window {
     callback tab-rename-request(string /* tab-id */);
     // Save the ssh connection running in a local tab as a session (#501).
     callback tab-save-session(string /* tab-id */);
+    callback tab-serial-action(string /* tab-id */) -> int;
+    callback tab-serial-toggle(string /* tab-id */, int /* action */);
     // Session log from the tab menu (#535).
     callback tab-log-active(string /* tab-id */) -> bool;
     callback tab-log-toggle(string /* tab-id */);
@@ -2677,6 +2679,8 @@ export component AppWindow inherits Window {
                         tab-duplicate(id) => { root.tab-duplicate(id); }
                         tab-rename-request(id) => { root.tab-rename-request(id); }
                         tab-save-session(id) => { root.tab-save-session(id); }
+                        tab-serial-action(id) => { return root.tab-serial-action(id); }
+                        tab-serial-toggle(id, action) => { root.tab-serial-toggle(id, action); }
                         tab-log-active(id) => { return root.tab-log-active(id); }
                         tab-log-toggle(id) => { root.tab-log-toggle(id); }
                         tab-drag-move(id, ax, ay, own-strip) => {

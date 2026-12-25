@@ -98,43 +98,48 @@ pub(super) fn apply_session_event_to_window(
             }
         }
         SessionEvent::Closed(reason) => {
-            // A disconnected tab remains open for Enter-to-reconnect, but it
-            // must not retain the old firehose scrollback while idle. Keep the
-            // tab, its status, and the currently visible screen; only release
-            // the raw replay stream and deep history, then append the
-            // reconnect hint below onto what was already on screen (#451).
+            let is_serial = statuses
+                .lock()
+                .unwrap()
+                .get(tab_id)
+                .is_some_and(|status| status.serial_session.is_some());
             if let Some(h) = crate::app::term_buf(bufs, tab_id) {
                 let mut b = h.lock().unwrap();
                 if let Some(log) = b.session_log.as_mut() {
                     log.note(&format!("disconnected: {reason}"));
                 }
             }
-            // Print the hint into the terminal itself (FinalShell-style), via a
-            // synthetic Output event so it reuses the normal render path (#79).
-            apply_session_event_to_window(
-                win,
-                editor,
-                window_id,
-                tab_id,
-                SessionEvent::Output(format!(
-                    "\r\n\x1b[31m{}\x1b[0m\r\n",
-                    crate::i18n::t(
-                        "连接已断开,按 Enter 重新连接",
-                        "Disconnected — press Enter to reconnect"
-                    )
-                )),
-                bufs,
-                gates,
-                statuses,
-                local,
-                local_net_hist,
-            );
+            // Keep a serial capture untouched, including its viewport. Report
+            // the disconnect in the status strip, not in the device's output.
+            if !is_serial {
+                // Print the hint into the terminal itself (FinalShell-style), via a
+                // synthetic Output event so it reuses the normal render path (#79).
+                apply_session_event_to_window(
+                    win,
+                    editor,
+                    window_id,
+                    tab_id,
+                    SessionEvent::Output(format!(
+                        "\r\n\x1b[31m{}\x1b[0m\r\n",
+                        crate::i18n::t(
+                            "连接已断开,按 Enter 重新连接",
+                            "Disconnected — press Enter to reconnect"
+                        )
+                    )),
+                    bufs,
+                    gates,
+                    statuses,
+                    local,
+                    local_net_hist,
+                );
+            }
             update_tab(&|t| t.connected = false);
             update_terminal(&|t| {
                 t.status = format!("{} — {reason}", crate::i18n::t("已断开", "Disconnected")).into()
             });
             if let Some(st) = statuses.lock().unwrap().get_mut(tab_id) {
                 st.state = 2;
+                st.serial_stopping = false;
             }
             if win.get_active_tab_id().as_str() == tab_id
                 && (sidebar_updates_visible(win) || win.get_system_info_window_open())

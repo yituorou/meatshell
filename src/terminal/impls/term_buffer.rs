@@ -992,6 +992,15 @@ impl TermBuffer {
         self.sel_focus = None;
         self.sel_ranges.clear();
         self.feed_batched(&stream);
+        // Replaying retained output from a smaller window can reinstate a stale
+        // DECSTBM scroll region (e.g. `\x1b[1;24r` emitted by ncurses/vim/apt
+        // when the terminal was 24 rows tall). If the cursor later lands on the
+        // bottom row below that stale margin, LF becomes a no-op and every new
+        // line overwrites the same row until Ctrl+L. Reset the scroll region to
+        // the full new height while keeping the cursor where replay left it.
+        let (cur_row, cur_col) = self.parser.screen().cursor_position();
+        let reset = format!("\x1b[r\x1b[{};{}H", cur_row + 1, cur_col + 1);
+        self.parser.process(reset.as_bytes());
     }
 
     /// Refresh the cached `mouse_tracked` flag from the parser's current mouse

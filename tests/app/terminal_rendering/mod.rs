@@ -912,3 +912,28 @@ fn local_terminal_notices_stay_out_of_session_log_and_preserve_open_prompt() {
     assert!(!text.contains("Cannot open foo.bin"), "{text}");
     assert!(!text.contains("Disconnected"), "{text}");
 }
+
+#[test]
+fn reflow_resets_stale_scroll_region_from_smaller_window_without_moving_cursor() {
+    let mut buf = make_buf(4, 30, &[], &[], 0);
+    // Simulate a program (e.g. vim/less/apt) setting DECSTBM to the old 4-row
+    // height on exit, leaving the cursor on row 1, col 8 ("prompt$ ").
+    let _ = buf.ingest(b"\x1b[1;4rhello\r\nprompt$ ");
+    assert_eq!(buf.parser.screen().cursor_position(), (1, 8));
+
+    // Growing the terminal to 8 rows replays `self.raw` including `\x1b[1;4r`.
+    // Reflow must keep the cursor position and reset DECSTBM to the new height
+    // so output at the bottom row still scrolls normally instead of overwriting
+    // the same line.
+    buf.reflow(8, 30);
+    assert_eq!(buf.parser.screen().cursor_position(), (1, 8));
+
+    let _ = buf.ingest(b"\x1b[8;1Hline-one\r\nline-two\r\nline-three");
+    let contents = buf.parser.screen().contents();
+    assert!(
+        contents.contains("line-one")
+            && contents.contains("line-two")
+            && contents.contains("line-three"),
+        "lines below old scroll margin must scroll instead of overwriting one row: {contents:?}"
+    );
+}

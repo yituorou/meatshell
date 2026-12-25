@@ -12,6 +12,7 @@ pub(super) fn wire_tab_callbacks(
     splitters_model: Rc<VecModel<SplitterInfo>>,
     handles: Rc<RefCell<HashMap<String, SessionHandle>>>,
     bufs: TermBuffers,
+    tab_statuses: TabStatuses,
     render_gates: RenderGates,
     sftp_handles: SftpHandles,
     sftp_last_cwd: SftpLastCwd,
@@ -134,6 +135,7 @@ pub(super) fn wire_tab_callbacks(
         let splitters_model = splitters_model.clone();
         let tab_titles = tab_titles.clone();
         let tab_routes = core.tab_routes.clone();
+        let tab_statuses = tab_statuses.clone();
         let rdp = rdp.clone();
         window.on_pane_tab_closed(move |_pane_id: i32, id: SharedString| {
             let id = id.to_string();
@@ -154,6 +156,7 @@ pub(super) fn wire_tab_callbacks(
             }
 
             tab_titles.borrow_mut().remove(&id);
+            tab_statuses.lock().unwrap().remove(&id);
             if let Some(handle) = handles.borrow_mut().remove(&id) {
                 handle.close();
             }

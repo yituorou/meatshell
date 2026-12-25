@@ -1,5 +1,91 @@
 use super::*;
 
+const SERIAL_DISCONNECT: i32 = 1;
+const SERIAL_RECONNECT: i32 = 2;
+
+fn serial_tab_action(status: &TabStatus) -> i32 {
+    if status.serial_session.is_none() || status.serial_stopping {
+        return 0;
+    }
+    match status.state {
+        1 => SERIAL_DISCONNECT,
+        2 => SERIAL_RECONNECT,
+        _ => 0,
+    }
+}
+
+pub(super) fn wire_serial_tab_actions(window: &AppWindow, ctx: Rc<ConnectCtx>) {
+    let statuses = ctx.tab_statuses.clone();
+    window.on_tab_serial_action(move |id| {
+        statuses
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .map_or(0, serial_tab_action)
+    });
+    window.on_tab_serial_toggle(move |id, action| match action {
+        SERIAL_DISCONNECT => disconnect_serial_tab(id.as_str(), &ctx),
+        SERIAL_RECONNECT => {
+            reconnect_serial_tab(id.as_str(), &ctx);
+        }
+        _ => {}
+    });
+}
+
+fn disconnect_serial_tab(tab_id: &str, ctx: &ConnectCtx) {
+    {
+        let mut statuses = ctx.tab_statuses.lock().unwrap();
+        let Some(status) = statuses.get_mut(tab_id) else {
+            return;
+        };
+        if serial_tab_action(status) != SERIAL_DISCONNECT {
+            return;
+        }
+        let handles = ctx.handles.borrow();
+        let Some(handle) = handles.get(tab_id) else {
+            return;
+        };
+        status.serial_stopping = true;
+        handle.close();
+    }
+    if let Some(win) = ctx.weak.upgrade() {
+        set_terminal_row(&win, tab_id, |term| {
+            term.status = t("正在断开串口…", "Disconnecting serial port…").into();
+        });
+    }
+}
+
+pub(super) fn reconnect_serial_tab(tab_id: &str, ctx: &ConnectCtx) -> bool {
+    let session = {
+        let mut statuses = ctx.tab_statuses.lock().unwrap();
+        let Some(status) = statuses.get_mut(tab_id) else {
+            return false;
+        };
+        if serial_tab_action(status) != SERIAL_RECONNECT {
+            return false;
+        }
+        let Some(session) = status.serial_session.as_deref() else {
+            return false;
+        };
+        status.state = 0;
+        session.clone()
+    };
+    // Closed means the old worker has already released the COM port. Keep
+    // the parser, screen, scrollback, selection and any session recording.
+    if let Some(buf) = term_buf(&ctx.bufs, tab_id) {
+        if let Some(log) = buf.lock().unwrap().session_log.as_mut() {
+            log.note("reconnecting");
+        }
+    }
+    if let Some(win) = ctx.weak.upgrade() {
+        set_terminal_row(&win, tab_id, |term| {
+            term.status = t("重连中...", "Reconnecting...").into();
+        });
+    }
+    start_session_in_tab(tab_id, session, ctx);
+    true
+}
+
 pub(super) fn latest_interrupt_epoch_in_batch(batch: &[SessionEvent], current: u64) -> u64 {
     batch
         .iter()
@@ -16,7 +102,13 @@ pub(super) fn latest_interrupt_epoch_in_batch(batch: &[SessionEvent], current: u
 /// event, keep the close notification and discard the obsolete output. The
 /// disconnected tab is going to be reset anyway; replaying those bytes only
 /// delays cleanup and can temporarily retain hundreds of megabytes.
-pub(super) fn take_closed_event(events: &mut Vec<SessionEvent>) -> Option<SessionEvent> {
+pub(super) fn take_closed_event(
+    events: &mut Vec<SessionEvent>,
+    preserve_output: bool,
+) -> Option<SessionEvent> {
+    if preserve_output {
+        return None;
+    }
     let index = events
         .iter()
         .position(|event| matches!(event, SessionEvent::Closed(_)))?;
@@ -40,6 +132,7 @@ pub(super) fn should_start_sftp(session: &Session) -> bool {
 /// reconnect (#79); the tab/terminal/parser must already exist.
 pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &ConnectCtx) {
     let has_sftp = should_start_sftp(&session);
+    let preserve_output = session.kind == SessionKind::Serial;
     let (initial_cols, initial_rows) = *ctx.last_term_size.lock().unwrap();
     // Resolve every ancestor on the UI thread before starting any worker.
     // Invalid chains must never silently fall back to a direct connection.
@@ -215,9 +308,9 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                 };
 
                 // A close marker can sit behind a large burst of Output events
-                // in the unbounded channel. Handle it before ingesting anything
-                // from this batch.
-                if let Some(closed) = take_closed_event(&mut drained) {
+                // in the unbounded channel. Serial tabs keep the final batch
+                // as part of their capture; other terminals fast-path Close.
+                if let Some(closed) = take_closed_event(&mut drained, preserve_output) {
                     let rt_evt = rt.clone();
                     let tid = tab_id_pump.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -385,9 +478,19 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                     continue;
                 }
 
-                let rt_evt = rt.clone();
+                let route_evt = route_pump.clone();
                 let tid = tab_id_pump.clone();
                 let _ = slint::invoke_from_event_loop(move || {
+                    // Resolve at delivery: a serial tab may have moved while
+                    // the acknowledgement of port release was queued.
+                    let rt_evt = if preserve_output {
+                        let Ok(route) = route_evt.lock() else {
+                            return;
+                        };
+                        route.clone()
+                    } else {
+                        rt
+                    };
                     if let (Some(win), Some(editor)) =
                         (rt_evt.window.upgrade(), rt_evt.editor.upgrade())
                     {
@@ -465,8 +568,30 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
 
 #[cfg(test)]
 mod tests {
-    use super::should_start_sftp;
+    use super::{SERIAL_DISCONNECT, SERIAL_RECONNECT, serial_tab_action, should_start_sftp};
     use crate::config::{Session, SessionKind};
+    use crate::resource::TabStatus;
+    use std::sync::Arc;
+
+    #[test]
+    fn serial_menu_does_not_offer_reconnect_before_release() {
+        let mut session = Session::new_empty();
+        session.kind = SessionKind::Serial;
+        let mut status = TabStatus {
+            serial_session: Some(Arc::new(session)),
+            ..Default::default()
+        };
+        assert_eq!(serial_tab_action(&status), 0); // opening
+        status.state = 1;
+        assert_eq!(serial_tab_action(&status), SERIAL_DISCONNECT);
+        status.serial_stopping = true;
+        assert_eq!(serial_tab_action(&status), 0);
+        status.serial_stopping = false;
+        status.state = 2;
+        assert_eq!(serial_tab_action(&status), SERIAL_RECONNECT);
+        status.serial_session = None;
+        assert_eq!(serial_tab_action(&status), 0); // not serial
+    }
 
     #[test]
     fn shell_compatibility_keeps_sftp_available() {
