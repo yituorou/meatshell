@@ -915,6 +915,7 @@ pub(super) fn wire_key_input(
                             buffer.lock().unwrap().interactive_echo_until =
                                 std::time::Instant::now() + INTERACTIVE_ECHO_WINDOW;
                         }
+                        prompt_hint::note_key(target_id, key.as_str(), ctrl, alt);
                         handle.send_raw(bytes.clone());
                     }
                 } else if let Some(handle) = h.get(tab_id.as_str()) {
@@ -922,6 +923,7 @@ pub(super) fn wire_key_input(
                         buffer.lock().unwrap().interactive_echo_until =
                             std::time::Instant::now() + INTERACTIVE_ECHO_WINDOW;
                     }
+                    prompt_hint::note_key(tab_id.as_str(), key.as_str(), ctrl, alt);
                     handle.send_raw(bytes);
                 }
             }

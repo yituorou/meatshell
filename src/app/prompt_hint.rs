@@ -16,6 +16,7 @@
 //! line tail" is left alone.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use super::completion::{command_names_if_ready, rank_commands};
 
@@ -184,6 +185,9 @@ thread_local! {
     /// while the same word is still on screen, otherwise the next repaint would
     /// pop the list straight back up; typing anything new clears it.
     static DISMISSED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+
+    /// Tabs whose last key typed text; only those may open a popup (#661).
+    static TYPING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn dismissed(tab: &str, typed: &str) -> bool {
@@ -197,12 +201,52 @@ pub(super) fn dismiss(tab: &str, typed: &str) {
     DISMISSED.with(|slot| *slot.borrow_mut() = Some((tab.to_string(), typed.to_string())));
 }
 
+/// Did this key type (or erase) text, as opposed to moving, recalling or running?
+///
+/// Slint reports arrows, Home/End, F-keys… as private-use code points.
+fn is_typing(key: &str, ctrl: bool, alt: bool) -> bool {
+    if ctrl || alt || key.is_empty() {
+        return false;
+    }
+    key == "\u{0008}"
+        || key
+            .chars()
+            .all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c))
+}
+
+/// Record a key that is about to be sent to `tab`'s shell.
+///
+/// The screen alone cannot tell a typed word from one the shell put there. A
+/// single-word command recalled with ↑ used to open the popup, which then took
+/// the next ↑ for itself and history navigation got stuck (#661).
+pub(super) fn note_key(tab: &str, key: &str, ctrl: bool, alt: bool) {
+    TYPING.with(|tabs| {
+        let mut tabs = tabs.borrow_mut();
+        if !is_typing(key, ctrl, alt) {
+            tabs.remove(tab);
+        } else if !tabs.contains(tab) {
+            tabs.insert(tab.to_string());
+        }
+    });
+}
+
 /// `hint_for` behind a one-entry memo, for the per-frame render path.
 pub(super) fn hint_for_cached(tab: &str, screen: &vt100::Screen) -> Option<PromptHint> {
     // No `$PATH` index yet → no popup, and deliberately **no cache entry**: a
     // cached `None` for this line would outlive the warmer and keep the popup
     // shut on that very line until the user typed something else.
-    let commands = command_names_if_ready()?;
+    hint_cached_with(tab, screen, command_names_if_ready()?)
+}
+
+/// `hint_for_cached` against an explicit command table, for tests.
+fn hint_cached_with(
+    tab: &str,
+    screen: &vt100::Screen,
+    commands: &[String],
+) -> Option<PromptHint> {
+    if !TYPING.with(|tabs| tabs.borrow().contains(tab)) {
+        return None;
+    }
     let (row, col) = screen.cursor_position();
     let key = if screen.alternate_screen() || col == 0 {
         String::new()

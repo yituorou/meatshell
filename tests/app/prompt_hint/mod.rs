@@ -146,6 +146,27 @@ fn powerlevel10k_style_prompt_is_recognised() {
 }
 
 #[test]
+fn a_command_recalled_from_history_opens_no_popup() {
+    // #661: ↑ recalled `cle`, the popup opened over it and swallowed the next ↑.
+    let tab = "history-661";
+    let parser = parser("user@host:~$ cle");
+    let open = || hint_cached_with(tab, parser.screen(), &commands()).is_some();
+    let up: slint::SharedString = slint::platform::Key::UpArrow.into();
+
+    assert!(!open(), "nothing typed yet");
+    note_key(tab, "e", false, false);
+    assert!(open(), "typing opens the popup");
+    note_key(tab, up.as_str(), false, false);
+    assert!(!open(), "a recalled command must leave ↑/↓ to the shell");
+    note_key(tab, "p", true, false);
+    assert!(!open(), "Ctrl+P is history too");
+    note_key(tab, "\u{0008}", false, false);
+    assert!(open(), "editing the recalled word brings it back");
+    note_key(tab, "\t", false, false);
+    assert!(!open(), "the shell's own Tab completion keeps its next Tab");
+}
+
+#[test]
 fn the_render_path_never_builds_the_path_index() {
     // #619: `hint_for` / `hint_for_cached` run inside the terminal's render
     // flush, which holds the tab's buffer lock — so they must never take the
