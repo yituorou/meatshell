@@ -462,6 +462,11 @@ jobs:
   build-flatpak:
     name: linux-x86_64-flatpak
     needs: [check-version, build]
+    # Only the linux-x86_64 package is needed, but `needs` waits for the whole
+    # matrix. Without this, a macOS job that never gets a runner skips the
+    # Flatpak too (v0.8.9). If the Linux build itself failed, the download step
+    # below fails with a clear error.
+    if: ${{ !cancelled() && needs.check-version.result == 'success' }}
     runs-on: ubuntu-22.04
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
@@ -500,6 +505,8 @@ jobs:
         with:
           name: linux-x86_64-flatpak
           path: meatshell-${{ github.ref_name }}-linux-x86_64.flatpak
+          # Re-running a failed macOS job runs this job again as well.
+          overwrite: true
 
       - name: Attach Flatpak to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
