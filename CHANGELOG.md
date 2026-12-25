@@ -5,6 +5,8 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-25
+
 - **有壁纸时菜单更清楚了。** 右键菜单、下拉菜单和终端里的补全列表经常盖在文字上，原来的半透明底色会让下面的终端输出透出来，看不清菜单项；现在它们使用接近实色的底色。设置等弹窗的透明效果不变。
 - **Menus are readable over a wallpaper.** Context menus, dropdowns and the terminal's completion list usually open on top of text, and their translucent base let the terminal output underneath show through the items. They now use a nearly solid base; settings and other dialogs keep their transparency.
 
@@ -19,6 +21,36 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 - **按 ↑ 翻历史命令不再被补全弹窗打断（#661）。** 用 ↑ 调出的历史命令如果只有一个单词，命令补全会跟着弹出并抢走后续的 ↑/↓，历史就翻不下去了。现在只有亲手输入或删改文字时才会弹出补全；↑/↓、Ctrl+P/Ctrl+N 以及 shell 自己的 Tab 补全带出来的内容不再触发弹窗。
 - **Browsing history with ↑ is no longer interrupted by the completion popup (#661).** Recalling a single-word command also opened the completion popup, which then took every following ↑/↓ and left history stuck. The popup now opens only when you type or erase text yourself; words brought in by ↑/↓, Ctrl+P/Ctrl+N or the shell's own Tab completion no longer trigger it.
+
+- **可以在应用内备份和恢复全部配置了（#604）。** 设置 → 备份与恢复：把连接（含分组、跳板关系、SFTP 书签）、已保存的身份、快捷命令和偏好设置导出成一个 JSON 文件，或上传到 WebDAV。默认不包含密码和私钥；勾选后会用你自己设的口令加密。恢复前先显示预览和冲突，默认保留现有内容，确认后才覆盖；本机路径这类设置不会备份。
+- **Back up and restore the whole profile in the app (#604).** Settings → Backup & restore exports connections (with groups, jump links and SFTP bookmarks), saved logins, quick commands and preferences to one JSON file or to WebDAV. Passwords and keys are left out unless you opt in, and are then encrypted with a passphrase you choose. Restore shows a preview with any conflicts first and keeps what you have unless you confirm overwriting; settings tied to one machine, such as local paths, are not backed up.
+
+- **内置终端和智能体可以编辑、删除和重置了（#612）。** 设置 → 本地终端 / AI 智能体 会列出所有内置和自动检测到的启动项，都可以编辑或删除；删除后不再出现在快速连接和「+」菜单里，但仍留在设置列表中，可一键恢复。「重新检测并恢复」会清除该页的改动并重新检测，自定义项保留，现在也可以编辑。
+- **Built-in shells and agents can be edited, removed and reset (#612).** Settings → Local shells and AI agents list every built-in and detected launcher with Edit and Remove. A removed one leaves Quick connect and the + menu but stays in the settings list with Restore. "Re-scan & reset" clears that page's changes and detects again; custom launchers are kept and can now be edited too.
+
+- **重新显示服务器的登录信息（#644）。** Ubuntu / Debian 登录时的系统概览和「上次登录」信息之前会被 Shell 探测抢先读走，终端里看不到；现在恢复显示。
+- **The server's login banner is back (#644).** The system summary and "Last login" lines that Ubuntu and Debian print at login were consumed by the shell probe before the terminal could show them; they appear again.
+
+- **较慢的服务器也能跟随 cd 了（#606）。** 首次执行命令较慢的云主机会超过原先 1 秒的探测时限，整场会话都会丢失 Shell 集成，SFTP 也不跟随终端目录。现在时限放宽到 5 秒，响应快的主机不受影响。
+- **Slow servers keep shell integration (#606).** Cloud hosts whose first command is slow could miss the old one-second probe limit, which dropped shell integration for the whole session and stopped SFTP from following cd. The limit is now five seconds; fast hosts are not slowed down.
+
+- **退出 Vim 等全屏程序后不再丢失之前的滚动历史。** Vim 退出时的清屏会把进入 Vim 之前的终端历史一起清掉，现在会保留。
+- **Leaving Vim and other full-screen programs keeps the scrollback.** The screen clear Vim sends on exit also wiped the terminal history from before it was opened; that history now stays.
+
+- **窗口放大后输出不再挤在同一行。** 用过 vim、less、apt 之后再放大窗口，后面的输出可能反复覆盖最底下一行；现在会重置残留的滚动区域。
+- **Output no longer piles up on one line after enlarging the window.** After vim, less or apt had run, enlarging the window could leave later output overwriting the bottom line; the leftover scroll region is now reset.
+
+- **按 Ctrl+C 不再冒出 `^[[42;3R` 之类的乱码。** 中断程序后才送达的终端查询回复会被丢弃，不再显示在命令行里。
+- **Ctrl+C no longer leaves text such as `^[[42;3R` at the prompt.** Replies to terminal queries that would arrive after the program was interrupted are dropped instead of being typed into the shell.
+
+- **开启「右键复制或粘贴」后，在 Vim 里也能右键粘贴。** 之前 Vim 等开启鼠标支持的程序会抢走右键；现在该选项优先。选项关闭时右键仍交给程序，Shift+右键始终打开菜单。
+- **Right-click paste works inside Vim when "Right-click copy or paste" is on.** Programs with mouse support used to take the right button first; the setting now wins. With it off, right-click still goes to the program, and Shift+right-click always opens the menu.
+
+- **Linux Wayland 下会记住窗口大小。** 之前每次启动或从托盘恢复都会退回默认的 1440×900；现在会恢复上次的大小，包括使用分数缩放时。
+- **The window size is remembered on Linux Wayland.** Every start and every restore from the tray fell back to 1440×900; the last size is now restored, including with fractional scaling.
+
+- **导入的分组不再出现没有名字的空行（#647）。** 分组名里只有零宽空格等不可见字符时，会被当作空名称忽略。
+- **Imported groups no longer show nameless rows (#647).** A group name made only of invisible characters, such as zero-width spaces, is now treated as empty and ignored.
 
 - **最高透明度下弹窗不再“浮字”。** 壁纸透明度拉满时，设置 / 确认弹窗、菜单、下拉框和编辑器会保留一层随深 / 浅模式变化的玻璃底色（深色约 62%–68%，白天约 52%–58%），不再完全透明把文字直接压在壁纸上；「弹窗与菜单保持不透明」开关仍可一键改成完全实色。
 - **Dialogs no longer float on the wallpaper at maximum transparency.** With the wallpaper transparency slider at its highest, settings/confirm dialogs, menus, dropdowns and editors keep a mode-aware glass base (about 62–68% in dark mode, 52–58% in light mode) instead of going fully transparent and leaving text on top of the image; the "Opaque dialogs & menus" switch still pins them fully solid.
