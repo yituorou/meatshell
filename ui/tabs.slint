@@ -647,7 +647,7 @@ export component TabBar inherits Rectangle {
         width: 220px;
         height: launch-list.preferred-height;
         Rectangle {
-            background: Theme.popup-bg;
+            background: Theme.menu-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
             border-color: Theme.border-strong;
@@ -697,7 +697,7 @@ export component TabBar inherits Rectangle {
         width: 160px;
         height: tab-menu-list.preferred-height;
         Rectangle {
-            background: Theme.popup-bg;
+            background: Theme.menu-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
             border-color: Theme.border-strong;
@@ -706,10 +706,6 @@ export component TabBar inherits Rectangle {
             tab-menu-list := VerticalLayout {
                 padding: 4px;
                 spacing: 1px;
-                if root.menu-target-serial-action != 0 : TabMenuItem {
-                    label: root.menu-target-serial-action == 1 ? @tr("Disconnect") : @tr("Reconnect");
-                    clicked => { root.tab-serial-toggle(root.menu-target, root.menu-target-serial-action); }
-                }
                 TabMenuItem {
                     label: @tr("Duplicate connection");
                     enabled: root.menu-target-kind == "terminal";
@@ -751,6 +747,12 @@ export component TabBar inherits Rectangle {
                     clicked => { root.merge-pane(); }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
+                // Next to "Close tab": both end the connection, this one keeps
+                // the tab and its log (#663).
+                if root.menu-target-serial-action != 0 : TabMenuItem {
+                    label: root.menu-target-serial-action == 1 ? @tr("Disconnect") : @tr("Reconnect");
+                    clicked => { root.tab-serial-toggle(root.menu-target, root.menu-target-serial-action); }
+                }
                 TabMenuItem {
                     label: @tr("Close tab");
                     enabled: root.menu-target != "welcome";

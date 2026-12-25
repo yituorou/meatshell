@@ -337,6 +337,10 @@ export global Theme {
         ? base-bg-panel : base-bg-panel.with-alpha(root.dialog-glass);
     out property <brush> popup-bg: !root.wallpaper-active || root.opaque-popups
         ? base-bg-panel : base-bg-panel.with-alpha(root.popup-glass);
+    // Menus and dropdowns open on top of text (terminal output, file lists), not
+    // just the wallpaper, so they need a nearly solid base to stay readable.
+    out property <brush> menu-bg: !root.wallpaper-active || root.opaque-popups
+        ? base-bg-panel : base-bg-panel.with-alpha(max(root.popup-glass, 0.94));
     out property <brush> popup-bg-alt: !root.wallpaper-active || root.opaque-popups
         ? base-bg-panel-alt : base-bg-panel-alt.with-alpha(root.popup-glass);
 

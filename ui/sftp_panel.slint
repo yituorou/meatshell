@@ -133,7 +133,7 @@ component PathSuggestionPopup inherits Rectangle {
     callback pick(int);
     clip: true;
     height: root.items.length * 24px + 8px;
-    background: Theme.popup-bg;
+    background: Theme.menu-bg;
     border-radius: Theme.radius-sm;
     border-width: 1px;
     border-color: Theme.border-strong;
@@ -308,7 +308,7 @@ component SftpPlacesButton inherits Rectangle {
         width: 320px;
         height: min(380px, root.rows-h + 8px);
         Rectangle {
-            background: Theme.popup-bg;
+            background: Theme.menu-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
             border-color: Theme.border-strong;
@@ -483,7 +483,7 @@ component LocalPlacesButton inherits Rectangle {
         width: 250px;
         height: root.menu-h;
         Rectangle {
-            background: Theme.popup-bg;
+            background: Theme.menu-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
             border-color: Theme.border-strong;
@@ -1192,7 +1192,7 @@ component LocalPane inherits Rectangle {
                 width: 168px;
                 height: 5 * 27px + 14px;
                 Rectangle {
-                    background: Theme.popup-bg;
+                    background: Theme.menu-bg;
                     border-radius: Theme.radius-sm;
                     border-width: 1px;
                     border-color: Theme.border-strong;
@@ -2195,7 +2195,7 @@ export component SftpPanel inherits Rectangle {
                         width: 124px;
                         height: 2 * 27px + 8px;
                         Rectangle {
-                            background: Theme.popup-bg;
+                            background: Theme.menu-bg;
                             border-radius: Theme.radius-sm;
                             border-width: 1px;
                             border-color: Theme.border-strong;
@@ -2401,7 +2401,7 @@ export component SftpPanel inherits Rectangle {
                             width: 142px;
                             height: 2 * 27px + 8px;
                             Rectangle {
-                                background: Theme.popup-bg;
+                                background: Theme.menu-bg;
                                 border-radius: Theme.radius-sm;
                                 border-width: 1px;
                                 border-color: Theme.border-strong;
@@ -3011,7 +3011,7 @@ export component SftpPanel inherits Rectangle {
                         x: root.column-menu-x; y: root.column-menu-y;
                         width: 180px; height: 7 * 28px + 8px;
                         Rectangle {
-                            background: Theme.popup-bg;
+                            background: Theme.menu-bg;
                             border-radius: Theme.radius-sm;
                             border-width: 1px;
                             border-color: Theme.border-strong;
@@ -3388,7 +3388,7 @@ export component SftpPanel inherits Rectangle {
                             y: 0px;
                             width: root.file-menu-width;
                             height: root.file-menu-height;
-                            background: Theme.popup-bg;
+                            background: Theme.menu-bg;
                             border-radius: Theme.radius-sm;
                             border-width: 1px;
                             border-color: Theme.border-strong;
@@ -3561,7 +3561,7 @@ export component SftpPanel inherits Rectangle {
                             y: root.submenu-y;
                             width: root.submenu-width;
                             height: 2 * 27px + 8px;
-                            background: Theme.popup-bg;
+                            background: Theme.menu-bg;
                             border-radius: Theme.radius-sm;
                             border-width: 1px;
                             border-color: Theme.border-strong;
@@ -3596,7 +3596,7 @@ export component SftpPanel inherits Rectangle {
                             y: root.submenu-y;
                             width: root.submenu-width;
                             height: max(1, root.transfer-targets.length) * 27px + 8px;
-                            background: Theme.popup-bg;
+                            background: Theme.menu-bg;
                             border-radius: Theme.radius-sm;
                             border-width: 1px;
                             border-color: Theme.border-strong;
