@@ -92,7 +92,22 @@ fn right_and_middle_presses_reach_the_remote_and_are_released() {
         }
     }
 
-    // Right-click copy / paste and the menu are only the fallback now: the
-    // forwarding branch is tested first, and Shift+right-click skips it.
-    assert!(source.contains("} else if root.right-click-copy && !ev.modifiers.shift {"));
+    // Opt-in right-click copy/paste takes precedence over remote mouse
+    // forwarding (so right-click paste still works in Vim with `mouse=a`);
+    // when it is off (default), right-click forwards to mouse-tracking TUIs,
+    // and Shift+right-click always opens the context menu.
+    assert_eq!(
+        source
+            .matches("if (root.right-click-copy && !ev.modifiers.shift) {")
+            .count(),
+        2,
+        "both surfaces must honour opt-in right-click copy/paste before mouse forwarding"
+    );
+    assert_eq!(
+        source
+            .matches("} else if (root.mouse-tracked && !ev.modifiers.shift) {")
+            .count(),
+        2,
+        "both surfaces must forward right-click to mouse-tracking TUIs when right-click copy/paste is off"
+    );
 }

@@ -947,7 +947,16 @@ export component TerminalView inherits Rectangle {
                                     // Any button press re-takes keyboard focus.
                                     ime-input.focus();
                                     if (ev.button == PointerEventButton.right) {
-                                        if (root.mouse-tracked && !ev.modifiers.shift) {
+                                        if (root.right-click-copy && !ev.modifiers.shift) {
+                                            // Opt-in right-click copy/paste takes precedence over
+                                            // remote mouse reporting (e.g. Vim's default `mouse=a`),
+                                            // so right-click still pastes inside Vim. Shift+right-click
+                                            // opens the context menu as documented in Settings.
+                                            if !root.right-click-copy-selection() {
+                                                root.paste-from-clipboard();
+                                                ime-input.focus();
+                                            }
+                                        } else if (root.mouse-tracked && !ev.modifiers.shift) {
                                             // Mouse-tracking TUI (Herdr, mc, vim with mouse=a): the right
                                             // button is the program's, not ours (#603). Shift+right-click
                                             // still opens our menu, as in xterm.
@@ -955,8 +964,6 @@ export component TerminalView inherits Rectangle {
                                             root.terminal-mouse(0, 2,
                                                 floor(self.mouse-y / root.cell-h),
                                                 floor(self.mouse-x / root.cell-w));
-                                        } else if root.right-click-copy && !ev.modifiers.shift {
-                                            if !root.right-click-copy-selection() { root.paste-from-clipboard(); }
                                         } else {
                                             root.ctx-x = self.mouse-x;
                                             root.ctx-y = self.mouse-y;
@@ -1237,7 +1244,16 @@ export component TerminalView inherits Rectangle {
                                 if (ev.kind == PointerEventKind.down) {
                                     ime-input.focus();
                                     if (ev.button == PointerEventButton.right) {
-                                        if (root.mouse-tracked && !ev.modifiers.shift) {
+                                        if (root.right-click-copy && !ev.modifiers.shift) {
+                                            // Opt-in right-click copy/paste takes precedence over
+                                            // remote mouse reporting (e.g. Vim's default `mouse=a`),
+                                            // so right-click still pastes inside Vim. Shift+right-click
+                                            // opens the context menu as documented in Settings.
+                                            if !root.right-click-copy-selection() {
+                                                root.paste-from-clipboard();
+                                                ime-input.focus();
+                                            }
+                                        } else if (root.mouse-tracked && !ev.modifiers.shift) {
                                             // Mouse-tracking TUI (Herdr, mc, vim with mouse=a): the right
                                             // button is the program's, not ours (#603). Shift+right-click
                                             // still opens our menu, as in xterm.
@@ -1245,8 +1261,6 @@ export component TerminalView inherits Rectangle {
                                             root.terminal-mouse(0, 2,
                                                 floor(self.mouse-y / root.cell-h),
                                                 floor(self.mouse-x / root.cell-w));
-                                        } else if root.right-click-copy && !ev.modifiers.shift {
-                                            if !root.right-click-copy-selection() { root.paste-from-clipboard(); }
                                         } else {
                                             root.ctx-x = self.mouse-x;
                                             root.ctx-y = self.mouse-y;
