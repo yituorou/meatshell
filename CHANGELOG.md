@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **串口可以断开而不丢日志了（#663）。** 右键串口标签页新增「断开连接」：立即释放 COM 端口给其他程序使用，标签页、已捕获的内容和正在进行的会话日志都保留；之后在同一菜单点「重新连接」或按 Enter，就用原来的串口参数接着输出。关闭标签页才会真正结束会话。
+- **Serial sessions can disconnect without losing the log (#663).** Right-click a serial tab and choose "Disconnect" to release the COM port for other programs while the tab, the captured output and any running session log stay in place. "Reconnect" in the same menu, or Enter, resumes with the original port settings and carries on below the existing output. Only closing the tab ends the session.
+
 - **修复部分 Windows 10 上主窗口顶部和左侧的黑边（#665）。** 软件渲染在创建窗口时只取一次绘图句柄并一直沿用；在部分 Windows 10 系统上，这个句柄会停留在带系统边框时的坐标，于是整个界面向右偏 8px、向下偏 31px，顶部和左侧露出黑边，右侧和底部的内容被裁掉。现在窗口显示后，以及最大化、还原等导致内容区位置变化时，会重新获取句柄。
 - **Fixed the black band along the top and left of the main window on some Windows 10 systems (#665).** The software renderer fetched its drawing handle once, at window creation, and kept it; on some Windows 10 systems that handle stayed at the position the content has under the native frame, shifting the whole interface 8px right and 31px down, leaving black at the top and left and cutting off the right and bottom. The handle is now fetched again once the window is shown and whenever the content area moves within it, such as on maximize and restore.
 
