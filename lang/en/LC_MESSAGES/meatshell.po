@@ -306,6 +306,12 @@ msgstr "No color"
 msgid "New subgroup"
 msgstr "New subgroup"
 
+msgid "Move up"
+msgstr "Move up"
+
+msgid "Move down"
+msgstr "Move down"
+
 msgid "Status"
 msgstr "Status"
 

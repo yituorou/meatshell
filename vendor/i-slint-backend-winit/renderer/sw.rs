@@ -23,6 +23,46 @@ pub struct WinitSoftwareRenderer {
     surface: RefCell<
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
     >,
+    /// MeatShell patch (#665): what the surface's device context was fetched for.
+    #[cfg(target_os = "windows")]
+    dc_origin: std::cell::Cell<Option<DcOrigin>>,
+}
+
+/// MeatShell patch (#665): whether the window is visible, and where its client
+/// area starts inside the window.
+#[cfg(target_os = "windows")]
+type DcOrigin = (Option<bool>, i32, i32);
+
+#[cfg(target_os = "windows")]
+impl WinitSoftwareRenderer {
+    /// MeatShell patch (#665): softbuffer calls `GetDC` once, when the surface is
+    /// created, and paints through that handle for the life of the window. On some
+    /// Windows 10 systems the handle keeps the origin the client area had under the
+    /// native frame, so a frameless window is painted 8px right and 31px down, with
+    /// black where the frame would be and the far edges cut off. Fetch a new handle
+    /// once the window is shown, and whenever its client area moves within it
+    /// (maximize, restore, decorations).
+    fn refresh_device_context(&self) -> Result<(), PlatformError> {
+        let Some(window) = self.surface.borrow().as_ref().map(|s| s.window().clone()) else {
+            return Ok(());
+        };
+        let (Ok(inner), Ok(outer)) = (window.inner_position(), window.outer_position()) else {
+            return Ok(());
+        };
+        let origin = (window.is_visible(), inner.x - outer.x, inner.y - outer.y);
+        if self.dc_origin.get() == Some(origin) {
+            return Ok(());
+        }
+        let context = self._context.borrow();
+        let Some(context) = context.as_ref() else { return Ok(()) };
+        // The old surface is dropped only after the new one holds its own handle, so
+        // Windows cannot hand the stale one straight back.
+        let surface = softbuffer::Surface::new(context, window)
+            .map_err(|e| format!("Error refreshing softbuffer surface: {e}"))?;
+        *self.surface.borrow_mut() = Some(surface);
+        self.dc_origin.set(Some(origin));
+        Ok(())
+    }
 }
 
 #[repr(transparent)]
@@ -78,6 +118,8 @@ impl WinitSoftwareRenderer {
             renderer: SoftwareRenderer::new(),
             _context: RefCell::new(None),
             surface: RefCell::new(None),
+            #[cfg(target_os = "windows")]
+            dc_origin: Default::default(),
         }))
     }
 }
@@ -91,6 +133,9 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             // Nothing to render
             return Ok(DrawOutcome::Success);
         };
+
+        #[cfg(target_os = "windows")]
+        self.refresh_device_context()?;
 
         let mut borrowed_surface = self.surface.borrow_mut();
         let Some(surface) = borrowed_surface.as_mut() else {
@@ -209,6 +254,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn suspend(&self) -> Result<(), PlatformError> {
         drop(self.surface.borrow_mut().take());
         drop(self._context.borrow_mut().take());
+        #[cfg(target_os = "windows")]
+        self.dc_origin.set(None);
         Ok(())
     }
 }

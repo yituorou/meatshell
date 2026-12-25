@@ -71,6 +71,7 @@ const NON_PREFERENCE_KEYS: &[&str] = &[
     "groups",
     "collapsed_session_groups",
     "session_group_colors",
+    "session_group_order",
     "sftp_places",
     "quick_commands",
     "quick_groups",
@@ -344,6 +345,7 @@ pub(crate) fn build_backup(
         sessions: Vec::new(),
         groups: Vec::new(),
         session_group_colors: Default::default(),
+        session_group_order: Vec::new(),
         sftp_places: Default::default(),
         credentials: Vec::new(),
         quick_commands: Vec::new(),
@@ -368,6 +370,7 @@ pub(crate) fn build_backup(
         }
         file.groups = config.groups.clone();
         file.session_group_colors = config.session_group_colors.clone();
+        file.session_group_order = config.session_group_order.clone();
         let ids: HashSet<&str> = config.sessions.iter().map(|s| s.id.as_str()).collect();
         file.sftp_places = config
             .sftp_places
@@ -633,6 +636,13 @@ impl ConfigStore {
                     .session_group_colors
                     .insert(group.clone(), color.clone());
             }
+        }
+        // The folder order is one list: merging two by hand-picked positions has
+        // no right answer, so an existing order only gives way to overwrite.
+        if !file.session_group_order.is_empty()
+            && (overwrite || merged.session_group_order.is_empty())
+        {
+            merged.session_group_order = file.session_group_order.clone();
         }
         for (id, places) in &file.sftp_places {
             if overwrite || !merged.sftp_places.contains_key(id) {

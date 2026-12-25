@@ -1119,6 +1119,7 @@ export component AppWindow inherits Window {
     in-out property <string> group-dialog-name;
     in-out property <string> group-dialog-error;
     callback delete-group(string /* name */);
+    callback move-group(string /* path */, int /* dir */);
     callback submit-group(string /* orig */, string /* parent */, string /* name */) -> string;
     callback toggle-theme();               // flip dark ↔ light
     // Session sync / broadcast input (#78 pt.4): mirror keystrokes to every
@@ -2364,6 +2365,7 @@ export component AppWindow inherits Window {
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
+                    move-group(g, dir) => { root.move-group(g, dir); }
                     delete-group(name) => { root.delete-group(name); }
                     remove-session(id) => { root.remove-session(id); }
                 }
@@ -2785,6 +2787,7 @@ export component AppWindow inherits Window {
                             root.group-dialog-error = "";
                             root.group-dialog-open = true;
                         }
+                        move-group(g, dir) => { root.move-group(g, dir); }
                         delete-group(name) => { root.delete-group(name); }
                         remove-session(id) => { root.remove-session(id); }
                         cycle-tab(reverse) => { root.cycle-tab(reverse); }
@@ -3476,6 +3479,7 @@ export component AppWindow inherits Window {
                         root.group-dialog-error = "";
                         root.group-dialog-open = true;
                     }
+                    move-group(g, dir) => { root.move-group(g, dir); }
                     delete-group(name) => { root.delete-group(name); }
                     remove-session(id) => { root.remove-session(id); }
                 }

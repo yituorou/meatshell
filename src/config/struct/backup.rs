@@ -48,6 +48,8 @@ pub(crate) struct BackupFile {
     pub(crate) groups: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) session_group_colors: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) session_group_order: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) sftp_places: BTreeMap<String, SftpPlaces>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

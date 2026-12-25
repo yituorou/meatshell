@@ -306,6 +306,12 @@ msgstr "无颜色"
 msgid "New subgroup"
 msgstr "新建子分组"
 
+msgid "Move up"
+msgstr "上移"
+
+msgid "Move down"
+msgstr "下移"
+
 msgid "Status"
 msgstr "运行状态"
 

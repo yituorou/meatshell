@@ -215,6 +215,11 @@ pub struct ConfigFile {
     /// → lowercase `#rrggbb`. Folders without an entry use the theme colours.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub session_group_colors: std::collections::BTreeMap<String, String>,
+    /// Quick Connect folders the user moved by hand (#654), as full paths in
+    /// display order. A folder that is not listed sorts after its listed
+    /// siblings, alphabetically; empty = everything alphabetical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_group_order: Vec<String>,
     /// Stored inverted ("don't follow") so both serde and the Default derive
     /// yield `false` = the feature defaults to ON: the SFTP panel follows the
     /// terminal's cd (OSC 7) unless the user opts out in Interface settings.

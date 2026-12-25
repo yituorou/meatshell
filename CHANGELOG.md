@@ -5,6 +5,12 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **修复部分 Windows 10 上主窗口顶部和左侧的黑边（#665）。** 软件渲染在创建窗口时只取一次绘图句柄并一直沿用；在部分 Windows 10 系统上，这个句柄会停留在带系统边框时的坐标，于是整个界面向右偏 8px、向下偏 31px，顶部和左侧露出黑边，右侧和底部的内容被裁掉。现在窗口显示后，以及最大化、还原等导致内容区位置变化时，会重新获取句柄。
+- **Fixed the black band along the top and left of the main window on some Windows 10 systems (#665).** The software renderer fetched its drawing handle once, at window creation, and kept it; on some Windows 10 systems that handle stayed at the position the content has under the native frame, shifting the whole interface 8px right and 31px down, leaving black at the top and left and cutting off the right and bottom. The handle is now fetched again once the window is shown and whenever the content area moves within it, such as on maximize and restore.
+
+- **收起分组后不再留下空白，分组可以上下移动了（#654）。** 收起含有子分组的分组时，被隐藏的子分组仍然各占一行高度，下一个分组前会空出一大片；现在完全收拢。分组右键菜单新增「上移」「下移」，在同一级内调整顺序，子分组跟着父分组一起走；顺序会保存，并包含在完整备份里。没有手动移动过的分组仍按字母排序，新建的分组排在已移动过的同级分组后面。
+- **Collapsing a folder no longer leaves a gap, and folders can be reordered (#654).** Subfolders hidden under a collapsed folder each kept their row height, leaving a blank stretch before the next folder; the list now closes up fully. A folder's right-click menu gains "Move up" and "Move down", which reorder it within its level and take its subfolders along; the order is saved and travels in full backups. Folders you never move stay alphabetical, and a new folder goes after siblings you have arranged.
+
 - **按 ↑ 翻历史命令不再被补全弹窗打断（#661）。** 用 ↑ 调出的历史命令如果只有一个单词，命令补全会跟着弹出并抢走后续的 ↑/↓，历史就翻不下去了。现在只有亲手输入或删改文字时才会弹出补全；↑/↓、Ctrl+P/Ctrl+N 以及 shell 自己的 Tab 补全带出来的内容不再触发弹窗。
 - **Browsing history with ↑ is no longer interrupted by the completion popup (#661).** Recalling a single-word command also opened the completion popup, which then took every following ↑/↓ and left history stuck. The popup now opens only when you type or erase text yourself; words brought in by ↑/↓, Ctrl+P/Ctrl+N or the shell's own Tab completion no longer trigger it.
 

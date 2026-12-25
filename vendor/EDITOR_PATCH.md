@@ -45,7 +45,12 @@ The application owns language detection and lexical tokenization in
 
 ## i-slint-backend-winit
 
-Also the published 1.18.1 crate, with three fixes marked `MeatShell patch`:
+Also the published 1.18.1 crate, with four fixes marked `MeatShell patch`:
+
+- `renderer/sw.rs`: recreate the softbuffer surface on Windows once the window
+  is shown and whenever its client area moves within it. softbuffer keeps one
+  `GetDC` handle for the window's life, and on some Windows 10 systems its
+  origin stays where the native frame had put it (#665).
 
 - `accesskit.rs`: never drop the AccessKit adapter on macOS, which avoids a
   Touch Bar crash when a window closes (#488).

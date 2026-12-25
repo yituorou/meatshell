@@ -27,6 +27,8 @@ export struct SessionInfo {
     depth: int,           // nesting level of the row's folder, 0 = top
     label: string,        // the folder's own name ("dev"), for its header
     hidden: bool,         // a folder further up is collapsed → hide the row
+    group-can-up: bool,   // the folder has a sibling above / below to swap with (#654)
+    group-can-down: bool,
 }
 
 // Indent per nesting level (#590). Capped so a deep tree still leaves room
@@ -511,6 +513,8 @@ export component Welcome inherits Rectangle {
     callback edit-group(string /* path */, string /* own name */);
     callback new-subgroup(string /* parent path */);
     callback delete-group(string /* name */);
+    // Move a folder among its siblings (dir: -1/1) (#654).
+    callback move-group(string /* path */, int /* dir */);
     // Label colours (#561): "#rrggbb", or "" to clear.
     callback set-session-color(string /* id */, string /* color */);
     callback set-group-color(string /* group */, string /* color */);
@@ -818,6 +822,10 @@ export component Welcome inherits Rectangle {
                     for session[i] in sessions : VerticalLayout {
                         // Exclude hidden rows from layout spacing while a group
                         // is collapsed; keep its first row for the group header.
+                        // `visible` only stops painting — a child still takes its
+                        // height — so the header and the row below must not exist
+                        // under a closed parent, or each subfolder leaves a blank
+                        // band (#654).
                         visible: !session.hidden
                             && (session.group-header != "" || !session.collapsed);
                         padding-top: self.visible && i > 0 ? 2px : 0px;
@@ -829,7 +837,7 @@ export component Welcome inherits Rectangle {
                         // surface), primary-coloured name, open/closed folder
                         // glyph and a count, so it never blends into the
                         // session rows beneath it.
-                        if session.group-header != "" : Rectangle {
+                        if !session.hidden && session.group-header != "" : Rectangle {
                             height: 28px;
                             // Air above every folder but the first one;
                             // subfolders sit closer to their parent.
@@ -981,6 +989,29 @@ export component Welcome inherits Rectangle {
                                             picked(c) => { root.set-group-color(session.group, c); }
                                         }
                                         Rectangle { height: 1px; background: Theme.border-subtle; }
+                                        // Move among the folders of the same parent (#654)
+                                        if session.group-can-up : Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius-sm;
+                                            background: mgu-ta.has-hover ? Theme.bg-hover : transparent;
+                                            mgu-ta := TouchArea { mouse-cursor: pointer; clicked => { root.move-group(session.group, -1); } }
+                                            HorizontalLayout {
+                                                padding-left: 10px; spacing: 8px;
+                                                Text { text: "\u{E5D8}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                Text { text: @tr("Move up"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
+                                            }
+                                        }
+                                        if session.group-can-down : Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius-sm;
+                                            background: mgd-ta.has-hover ? Theme.bg-hover : transparent;
+                                            mgd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.move-group(session.group, 1); } }
+                                            HorizontalLayout {
+                                                padding-left: 10px; spacing: 8px;
+                                                Text { text: "\u{E5DB}"; font-family: "Material Icons"; color: Theme.text-secondary; font-size: Theme.fs-sm; vertical-alignment: center; }
+                                                Text { text: @tr("Move down"); color: Theme.text-primary; font-size: Theme.fs-md; vertical-alignment: center; horizontal-stretch: 1; }
+                                            }
+                                        }
                                         // Delete group — only when no session is filed
                                         // anywhere beneath it (subfolders go with it).
                                         if session.group-count == 0 : Rectangle {
@@ -1025,7 +1056,7 @@ export component Welcome inherits Rectangle {
                         }
                         // Sessions sit one level in under their folder, on a
                         // guide line in the folder's colour (#561).
-                        if session.id != "" && !session.collapsed : HorizontalLayout {
+                        if !session.hidden && session.id != "" && !session.collapsed : HorizontalLayout {
                             spacing: 0px;
                             Rectangle {
                                 // One level deeper than the folder (#590).

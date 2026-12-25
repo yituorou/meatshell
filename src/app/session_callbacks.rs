@@ -892,6 +892,29 @@ pub(super) fn wire_session_callbacks(
             SharedString::new()
         });
     }
+    // Move a folder up / down among its siblings (#654).
+    {
+        let weak = window.as_weak();
+        let store = store.clone();
+        let sessions_model = sessions_model.clone();
+        let registry = registry.clone();
+        window.on_move_group(move |group: SharedString, dir: i32| {
+            {
+                let mut s = store.borrow_mut();
+                if !s.move_session_group(group.as_str(), dir as isize) {
+                    return;
+                }
+                if let Err(err) = s.save() {
+                    tracing::warn!("failed to save config: {err:#}");
+                }
+            }
+            sync_sessions_for_window(&weak, &store.borrow(), &sessions_model);
+            registry.broadcast_config_changed();
+            if let Some(w) = weak.upgrade() {
+                let _ = w.get_sessions();
+            }
+        });
+    }
     // Group delete (#41) — UI only offers this on empty groups.
     {
         let weak = window.as_weak();

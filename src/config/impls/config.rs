@@ -604,20 +604,38 @@ pub(crate) fn group_ancestors(path: &str) -> impl Iterator<Item = &str> {
 
 /// Tree order: compare segment by segment, case-insensitively, so a folder
 /// always sorts directly above its own subfolders ("a" < "a/b" < "a-x").
-fn group_sort_key(path: &str) -> Vec<String> {
-    path.split(GROUP_SEPARATOR).map(str::to_lowercase).collect()
+///
+/// A folder the user moved by hand (#654) ranks by its place in the saved order
+/// at its own level; the rest follow alphabetically.
+fn group_sort_key(
+    path: &str,
+    ranks: &std::collections::HashMap<&str, usize>,
+) -> Vec<(usize, String)> {
+    let mut end = 0;
+    path.split(GROUP_SEPARATOR)
+        .map(|segment| {
+            end += segment.len();
+            let rank = ranks.get(&path[..end]).copied().unwrap_or(usize::MAX);
+            end += GROUP_SEPARATOR.len_utf8();
+            (rank, segment.to_lowercase())
+        })
+        .collect()
 }
 
 /// Named display groups: explicit folders ∪ the groups sessions are filed
 /// under, with reserved names and ungrouped excluded, de-duplicated and
-/// sorted case-insensitively. The single source of truth for group display
+/// sorted by the user's own `order`, then case-insensitively. The single source of truth for group display
 /// order — shared by the welcome list, drag-reorder target finding and the
 /// group dropdown; if these ever drift, drop targets and rendered rows
 /// disagree (#41).
 ///
 /// Nested paths (#590) bring their ancestors along — "a/b" alone lists "a"
 /// then "a/b" — and the order is tree order (see `group_sort_key`).
-pub(crate) fn named_display_groups(explicit: &[String], sessions: &[Session]) -> Vec<String> {
+pub(crate) fn named_display_groups(
+    explicit: &[String],
+    sessions: &[Session],
+    order: &[String],
+) -> Vec<String> {
     let leaves = explicit.iter().cloned().chain(
         sessions
             .iter()
@@ -632,7 +650,8 @@ pub(crate) fn named_display_groups(explicit: &[String], sessions: &[Session]) ->
         named.extend(group_ancestors(&group).map(str::to_string));
         named.push(group);
     }
-    named.sort_by(|a, b| group_sort_key(a).cmp(&group_sort_key(b)).then_with(|| a.cmp(b)));
+    let ranks = order.iter().enumerate().map(|(i, g)| (g.as_str(), i)).collect();
+    named.sort_by_cached_key(|group| (group_sort_key(group, &ranks), group.clone()));
     named.dedup();
     named
 }
@@ -659,6 +678,9 @@ fn normalize_session_group_paths(cfg: &mut ConfigFile) -> bool {
         for group in groups.iter_mut() {
             fix(group);
         }
+    }
+    for group in &mut cfg.session_group_order {
+        fix(group);
     }
     let colors = std::mem::take(&mut cfg.session_group_colors);
     for (group, color) in colors {
@@ -960,7 +982,7 @@ impl ConfigStore {
 
         // Cross-group hop. Display order: "default" first (only when ungrouped
         // sessions exist), then named groups — explicit folders ∪ sessions'
-        // groups — alphabetically. Collapsed groups are skipped: their rows
+        // groups — in display order. Collapsed groups are skipped: their rows
         // are hidden, so a card must never land inside one.
         let Some(collapsed_groups) = self.cache.collapsed_session_groups.clone() else {
             // Mirrors build_session_rows: no collapse list = everything
@@ -986,6 +1008,7 @@ impl ConfigStore {
         display.extend(named_display_groups(
             &self.cache.groups,
             &self.cache.sessions,
+            &self.cache.session_group_order,
         ));
 
         let Some(pos) = display.iter().position(|g| g == &group) else {
@@ -2539,7 +2562,7 @@ impl ConfigStore {
                 groups.push("default".to_string());
             }
             // Every displayed folder, implicit parents of nested ones included.
-            groups.extend(named_display_groups(&self.cache.groups, &self.cache.sessions));
+            groups.extend(named_display_groups(&self.cache.groups, &self.cache.sessions, &[]));
             groups.sort();
             groups.dedup();
             self.cache.collapsed_session_groups = Some(groups);
@@ -2564,7 +2587,7 @@ impl ConfigStore {
         if target.is_empty() {
             return false;
         }
-        named_display_groups(&self.cache.groups, &self.cache.sessions)
+        named_display_groups(&self.cache.groups, &self.cache.sessions, &[])
             .iter()
             .any(|group| group.eq_ignore_ascii_case(&target))
     }
@@ -2598,6 +2621,9 @@ impl ConfigStore {
         self.cache
             .session_group_colors
             .retain(|group, _| !group_in_subtree(group, name));
+        self.cache
+            .session_group_order
+            .retain(|group| !group_in_subtree(group, name));
         for s in &mut self.cache.sessions {
             if group_in_subtree(&s.group, name) {
                 s.group.clear();
@@ -2639,6 +2665,9 @@ impl ConfigStore {
             groups.sort();
             groups.dedup();
         }
+        for group in &mut self.cache.session_group_order {
+            remap(group);
+        }
         // The folder keeps its colour under the new name (#561), and so does
         // every subfolder.
         let colors = std::mem::take(&mut self.cache.session_group_colors);
@@ -2648,6 +2677,36 @@ impl ConfigStore {
         }
         self.cache.groups.sort();
         self.cache.groups.dedup();
+    }
+
+    /// Folders moved by hand, in display order (#654).
+    pub fn session_group_order(&self) -> &[String] {
+        &self.cache.session_group_order
+    }
+
+    /// Move a folder one place up (`dir < 0`) or down among the folders of the
+    /// same parent; its subfolders come along. Returns whether it moved.
+    pub fn move_session_group(&mut self, name: &str, dir: isize) -> bool {
+        let mut siblings = named_display_groups(
+            &self.cache.groups,
+            &self.cache.sessions,
+            &self.cache.session_group_order,
+        );
+        siblings.retain(|group| group_parent(group) == group_parent(name));
+        let Some(from) = siblings.iter().position(|group| group == name) else {
+            return false;
+        };
+        let to = if dir < 0 { from.checked_sub(1) } else { Some(from + 1) };
+        let Some(to) = to.filter(|&to| to < siblings.len()) else {
+            return false;
+        };
+        siblings.swap(from, to);
+        // Pin the whole level, so the neighbours keep the places they had.
+        self.cache
+            .session_group_order
+            .retain(|group| !siblings.contains(group));
+        self.cache.session_group_order.extend(siblings);
+        true
     }
 
     // ── Quick Connect label colours (#561) ────────────────────────────────
@@ -2965,7 +3024,7 @@ mod tests {
         s.group = "a/b".into();
         let explicit = vec!["b".to_string(), "a-x".to_string(), "A/c/d".to_string()];
         assert_eq!(
-            named_display_groups(&explicit, &[s]),
+            named_display_groups(&explicit, &[s], &[]),
             ["A", "a", "a/b", "A/c", "A/c/d", "a-x", "b"]
         );
     }
@@ -3019,6 +3078,32 @@ mod tests {
         assert!(normalize_session_group_paths(&mut cfg));
         assert_eq!(cfg.groups, ["x/y"]);
         assert_eq!(cfg.collapsed_session_groups.unwrap(), ["x/y"]);
+    }
+
+    #[test]
+    fn issue_654_folders_move_among_their_siblings_and_keep_the_order() {
+        let mut store = temp_store();
+        store.cache = serde_json::from_str("{}").unwrap();
+        store.cache.groups = ["a", "b", "b/x", "b/y", "b/z", "c"].map(String::from).to_vec();
+        let shown = |store: &ConfigStore| {
+            named_display_groups(store.groups(), store.sessions(), store.session_group_order())
+        };
+
+        assert!(store.move_session_group("b/z", -1));
+        assert_eq!(shown(&store), ["a", "b", "b/x", "b/z", "b/y", "c"]);
+        // A folder takes its subfolders along, and never leaves its parent.
+        assert!(store.move_session_group("b", -1));
+        assert_eq!(shown(&store), ["b", "b/x", "b/z", "b/y", "a", "c"]);
+        assert!(!store.move_session_group("b", -1));
+        assert!(!store.move_session_group("b/y", 1));
+        assert!(!store.move_session_group("missing", 1));
+
+        // New folders go last; a rename keeps its place, a delete frees it.
+        store.add_group("b/a".into());
+        store.rename_group("b", "q".into());
+        assert_eq!(shown(&store), ["q", "q/x", "q/z", "q/y", "q/a", "a", "c"]);
+        store.remove_group("q");
+        assert_eq!(store.session_group_order(), ["a", "c"]);
     }
 
     #[test]

@@ -99,11 +99,15 @@ pub(super) fn parse_batch_import(text: &str) -> Vec<Session> {
 }
 
 /// Distinct named groups (explicit folders ∪ the groups sessions are filed under),
-/// de-duplicated and sorted alphabetically — feeds the new/edit dialog's group
+/// de-duplicated and in display order — feeds the new/edit dialog's group
 /// dropdown (#179). Ungrouped ("") is excluded; the dialog leaves the field blank
 /// for that case.
 pub(super) fn session_groups_model(store: &ConfigStore) -> ModelRc<SharedString> {
-    let named = named_display_groups(store.groups(), store.sessions());
+    let named = named_display_groups(
+        store.groups(),
+        store.sessions(),
+        store.session_group_order(),
+    );
     ModelRc::from(Rc::new(VecModel::from(
         named
             .into_iter()
@@ -186,12 +190,13 @@ fn session_matches_query(session: &Session, query: &str) -> bool {
 fn build_session_rows(
     sessions: &[Session],
     explicit_groups: &[String],
+    group_order: &[String],
     collapsed_groups: Option<&[String]>,
     builtin_sessions: &[Session],
     query: &str,
 ) -> Vec<SessionInfo> {
-    // Group sessions by their `group` (named groups alphabetically, ungrouped
-    // last), then by name within each group, and tag the first row of every
+    // Group sessions by their `group` ("default" first, then named groups
+    // in the user's order), keeping the stored order within each group, and tag the first row of every
     // group with a header so the welcome list can render a folder heading (#41).
     let query = normalized_query(query);
     let searching = !query.is_empty();
@@ -223,9 +228,9 @@ fn build_session_rows(
             })
             .map(|session| session.group.clone())
             .collect();
-        named_display_groups(&matched, &[])
+        named_display_groups(&matched, &[], group_order)
     } else {
-        named_display_groups(explicit_groups, sessions)
+        named_display_groups(explicit_groups, sessions, group_order)
     };
 
     let mut display_groups: Vec<String> = Vec::new();
@@ -336,6 +341,18 @@ fn build_session_rows(
             }
         }
     }
+    // First and last folder of every level: the ends cannot move further
+    // (#654). A filtered list is a subset, so nothing moves while searching.
+    let mut level_ends: std::collections::HashMap<Option<&str>, (&str, &str)> =
+        std::collections::HashMap::new();
+    if !searching {
+        for group in display_groups.iter().filter(|group| *group != "default") {
+            level_ends
+                .entry(group_parent(group))
+                .and_modify(|ends| ends.1 = group)
+                .or_insert((group, group));
+        }
+    }
     // Tree placement (#590): nesting level, the folder's own name for its
     // header, and whether a folder further up is closed — which hides the
     // whole row, header included. Built-in and "default" rows are top level.
@@ -344,6 +361,12 @@ fn build_session_rows(
         row.depth = group_depth(&group) as i32;
         row.label = group_leaf(&group).into();
         row.hidden = group_ancestors(&group).any(|folder| group_is_collapsed(folder));
+        if !row.builtin && group != "default" {
+            if let Some((first, last)) = level_ends.get(&group_parent(&group)) {
+                row.group_can_up = *first != group;
+                row.group_can_down = *last != group;
+            }
+        }
     }
     rows
 }
@@ -411,6 +434,7 @@ fn styled_session_rows(store: &ConfigStore, query: &str) -> Vec<SessionInfo> {
     let mut rows = build_session_rows(
         store.sessions(),
         store.groups(),
+        store.session_group_order(),
         store.collapsed_session_groups(),
         &builtin_sessions,
         query,
@@ -926,7 +950,7 @@ mod search_tests {
         ];
         let groups = vec!["proj/test".to_string()];
         let collapsed = vec!["proj/dev".to_string()];
-        let mut rows = build_session_rows(&saved, &groups, Some(&collapsed), &[], "");
+        let mut rows = build_session_rows(&saved, &groups, &[], Some(&collapsed), &[], "");
         let mut colors = std::collections::BTreeMap::new();
         colors.insert("proj".to_string(), "#30a46c".to_string());
         decorate_session_rows(&mut rows, &saved, &colors);
@@ -956,10 +980,35 @@ mod search_tests {
             session("1", "api", "10.0.0.1", "proj/dev"),
             session("2", "other", "10.0.0.2", "misc"),
         ];
-        let rows = build_session_rows(&saved, &[], None, &[], "api");
+        let rows = build_session_rows(&saved, &[], &[], None, &[], "api");
         let order: Vec<_> = rows.iter().map(|r| (r.group.as_str(), r.id.as_str())).collect();
         assert_eq!(order, [("proj", ""), ("proj/dev", "1")]);
         assert!(rows.iter().all(|r| !r.hidden && !r.collapsed));
+    }
+
+    #[test]
+    fn issue_654_rows_follow_the_saved_order_and_know_where_a_folder_can_go() {
+        let saved = vec![session("1", "loose", "10.0.0.1", "")];
+        let groups = ["a", "b", "b/x", "b/y"].map(String::from);
+        let order = ["b", "a", "b/y", "b/x"].map(String::from);
+        let ends = |rows: &[SessionInfo]| -> Vec<(String, bool, bool)> {
+            rows.iter()
+                .map(|r| (r.group.to_string(), r.group_can_up, r.group_can_down))
+                .collect()
+        };
+        let row = |group: &str, up, down| (group.to_string(), up, down);
+
+        let rows = build_session_rows(&saved, &groups, &order, Some(&[]), &[], "");
+        assert_eq!(
+            ends(&rows),
+            [
+                row("default", false, false),
+                row("b", false, true),
+                row("b/y", false, true),
+                row("b/x", true, false),
+                row("a", true, false),
+            ]
+        );
     }
 
     #[test]
@@ -969,7 +1018,7 @@ mod search_tests {
         let db = session("2", "db", "10.0.0.2", "prod");
         let saved = vec![web, db];
         let groups = vec!["empty".to_string(), "prod".to_string()];
-        let mut rows = build_session_rows(&saved, &groups, Some(&[]), &[], "");
+        let mut rows = build_session_rows(&saved, &groups, &[], Some(&[]), &[], "");
         let mut colors = std::collections::BTreeMap::new();
         colors.insert("prod".to_string(), "#30a46c".to_string());
         colors.insert("empty".to_string(), "junk".to_string());
@@ -1004,7 +1053,7 @@ mod search_tests {
         let groups = vec!["empty".to_string(), "prod".to_string()];
         let collapsed = vec!["prod".to_string(), "system".to_string()];
 
-        let rows = build_session_rows(&saved, &groups, Some(&collapsed), &builtins, "prod");
+        let rows = build_session_rows(&saved, &groups, &[], Some(&collapsed), &builtins, "prod");
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name.as_str(), "Prod API");
@@ -1017,6 +1066,7 @@ mod search_tests {
         let builtins = vec![session("local", "Local terminal", "localhost", "system")];
 
         let rows = build_session_rows(
+            &[],
             &[],
             &[],
             Some(&["system".to_string()]),
@@ -1047,7 +1097,7 @@ mod search_tests {
         ];
         let collapsed = vec!["system".to_string()];
 
-        let rows = build_session_rows(&[], &[], Some(&collapsed), &builtins, "");
+        let rows = build_session_rows(&[], &[], &[], Some(&collapsed), &builtins, "");
 
         let headers: Vec<_> = rows.iter().map(|r| r.group_header.as_str()).collect();
         assert_eq!(headers, ["system", "agents", ""]);
@@ -1076,7 +1126,7 @@ mod search_tests {
         let saved = vec![session("1", "Prod API", "10.0.0.8", "prod")];
         let builtins = vec![session("local", "Local terminal", "localhost", "system")];
 
-        let rows = build_session_rows(&saved, &[], None, &builtins, "staging");
+        let rows = build_session_rows(&saved, &[], &[], None, &builtins, "staging");
 
         assert!(rows.is_empty());
     }
@@ -1087,7 +1137,7 @@ mod search_tests {
         let groups = vec!["empty".to_string(), "prod".to_string()];
         let collapsed = vec!["prod".to_string()];
 
-        let rows = build_session_rows(&saved, &groups, Some(&collapsed), &[], "");
+        let rows = build_session_rows(&saved, &groups, &[], Some(&collapsed), &[], "");
 
         assert!(rows
             .iter()
@@ -1116,7 +1166,7 @@ mod serial_display_tests {
             session.data_bits = bits;
             session.parity = parity.into();
             session.stop_bits = stops;
-            let rows = build_session_rows(&[session], &[], None, &[], "");
+            let rows = build_session_rows(&[session], &[], &[], None, &[], "");
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].serial_detail.as_str(), expected);
         }
@@ -1130,7 +1180,7 @@ mod serial_display_tests {
             session.host = "example.com".into();
             session.port = 2222;
             session.user = "alice".into();
-            let rows = build_session_rows(&[session], &[], None, &[], "");
+            let rows = build_session_rows(&[session], &[], &[], None, &[], "");
             assert!(rows[0].serial_detail.is_empty());
             assert_eq!(rows[0].host.as_str(), "example.com");
             assert_eq!(rows[0].port, 2222);

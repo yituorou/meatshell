@@ -69,6 +69,7 @@ fn source_config() -> ConfigFile {
     target.last_used = Some("2026-01-01T00:00:00Z".into());
     config.sessions = vec![jump, target];
     config.groups = vec!["Synthetic Group".into()];
+    config.session_group_order = vec!["Synthetic Group".into()];
     let mut credential = Credential::new_empty();
     credential.id = "cred".into();
     credential.name = "Synthetic login".into();
@@ -182,6 +183,7 @@ fn full_restore_on_a_fresh_profile_brings_everything_back() {
         store.cache.webdav_password.as_str(),
         "synthetic-webdav-pass"
     );
+    assert_eq!(store.cache.session_group_order, ["Synthetic Group"]);
     // Machine-local settings stay as they were here.
     assert_eq!(store.cache.window_width, 800.0);
     assert!(store.cache.download_dir.is_empty());
@@ -198,6 +200,7 @@ fn conflicts_are_kept_unless_overwrite_is_chosen() {
         let mut config = source_config();
         config.sessions[1].host = "changed-here.example.invalid".into();
         config.quick_commands[0].command = "uptime -p".into();
+        config.session_group_order = vec!["Arranged here".into()];
         config.font_size = 12;
         store.cache = config;
         store
@@ -221,10 +224,12 @@ fn conflicts_are_kept_unless_overwrite_is_chosen() {
     assert_eq!(store.cache.sessions[1].host, "changed-here.example.invalid");
     assert_eq!(store.cache.quick_commands[0].command, "uptime -p");
     assert_eq!(store.cache.font_size, 12);
+    assert_eq!(store.cache.session_group_order, ["Arranged here"]);
     remove_fixture(&store);
 
     let mut store = make_store();
     let summary = store.restore_backup(&backup, true).unwrap();
+    assert_eq!(store.cache.session_group_order, ["Synthetic Group"]);
     assert_eq!(summary.overwritten, 2);
     assert!(summary.preferences_restored);
     let target = &store.cache.sessions[1];
