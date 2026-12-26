@@ -292,6 +292,13 @@ pub(super) fn sync_ssh_keepalive(window: &AppWindow, store: &ConfigStore) {
     window.set_ssh_keepalive_max(store.ssh_keepalive_max() as i32);
 }
 
+/// Show the saved outbound proxy settings (#667) in a window's settings page.
+pub(super) fn sync_proxy_settings(window: &AppWindow, store: &ConfigStore) {
+    window.set_proxy_mode(store.proxy_mode().into());
+    window.set_proxy_url(store.proxy_url().into());
+    window.set_proxy_no_proxy(store.proxy_no_proxy().into());
+}
+
 /// Show the saved external editor (#553) in Settings → SFTP.
 pub(super) fn sync_external_editor(window: &AppWindow, store: &ConfigStore) {
     let (program, args) = store.external_editor();
@@ -413,6 +420,49 @@ pub(super) fn wire_session_log_settings(ctx: &WinCtx) {
                 if let Some(w) = weak.upgrade() {
                     sync_ssh_keepalive(&w, &s);
                 }
+            }
+            registry.broadcast_config_changed();
+        });
+    }
+    // Outbound proxy (Settings › Connection, #667). The store pushes the values
+    // into the SSH layer; connections opened from now on use them.
+    sync_proxy_settings(window, &store.borrow());
+    {
+        let store = store.clone();
+        let registry = ctx.registry.clone();
+        let weak = window.as_weak();
+        window.on_save_proxy_settings(move |mode, url, no_proxy| {
+            let mode = mode.to_string();
+            let url = url.to_string();
+            let no_proxy = no_proxy.to_string();
+            let mut s = store.borrow_mut();
+            s.set_proxy_settings(&mode, &url, &no_proxy);
+            let status = match s.save() {
+                Err(e) => format!("{}: {e}", t("保存失败", "save failed")),
+                Ok(()) if mode == "custom" && url.trim().is_empty() => t(
+                    "已保存；自定义代理地址为空，新建连接会报错",
+                    "Saved; custom proxy URL is empty, new connections will fail",
+                )
+                .to_string(),
+                // Only custom mode uses the URL; a leftover invalid value must
+                // not produce a warning while env/direct mode ignores it.
+                Ok(()) if mode == "custom" => match crate::ssh::proxy::validate_proxy_url(&url) {
+                    Ok(()) => {
+                        t("已保存 · 对之后新建的连接生效", "Saved · applies to new connections")
+                            .to_string()
+                    }
+                    Err(e) => format!(
+                        "{}: {e}",
+                        t("已保存，但代理地址无效", "Saved, but the proxy URL is invalid")
+                    ),
+                },
+                Ok(()) => t("已保存 · 对之后新建的连接生效", "Saved · applies to new connections")
+                    .to_string(),
+            };
+            drop(s);
+            if let Some(w) = weak.upgrade() {
+                sync_proxy_settings(&w, &store.borrow());
+                w.set_proxy_status(status.into());
             }
             registry.broadcast_config_changed();
         });

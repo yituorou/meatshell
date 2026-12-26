@@ -2057,6 +2057,8 @@ pub(super) fn listen_for_config_changes(ctx: &WinCtx, sessions_model: &Rc<VecMod
                 w.set_term_font_size(store.borrow().font_size() as f32);
                 // SSH keepalive (#515) is a client-wide setting.
                 super::settings_callbacks::sync_ssh_keepalive(&w, &store.borrow());
+                // Outbound SSH/SFTP/Telnet proxy (#667) is client-wide too.
+                super::settings_callbacks::sync_proxy_settings(&w, &store.borrow());
                 // Docked vs detached editor (#494) is a global preference.
                 w.set_editor_embedded(store.borrow().editor_embedded());
                 super::settings_callbacks::sync_external_editor(&w, &store.borrow());

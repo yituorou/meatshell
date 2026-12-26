@@ -1783,7 +1783,7 @@ export component SessionDialog inherits ModalLayer {
                 }
                 Text {
                     text: root.draft-proxy-type == "none"
-                        ? @tr("No proxy — use $ALL_PROXY or connect directly")
+                        ? @tr("No proxy — follow the global proxy setting")
                         : @tr("Format: host:port  (with auth: user:pass@host:port)");
                     color: Theme.text-muted;
                     font-size: Theme.fs-xs;

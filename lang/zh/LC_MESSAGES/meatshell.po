@@ -528,8 +528,8 @@ msgstr "导入 ~/.ssh/config"
 msgid "Proxy (optional)"
 msgstr "代理（可选）"
 
-msgid "No proxy — use $ALL_PROXY or connect directly"
-msgstr "不使用代理 — 使用 $ALL_PROXY 或直接连接"
+msgid "No proxy — follow the global proxy setting"
+msgstr "不使用代理 — 遵循全局出站代理设置（设置 › 连接）"
 
 msgid "Leave blank to use $ALL_PROXY or connect directly"
 msgstr "留空则用 $ALL_PROXY 环境变量，或直接连接"

@@ -77,6 +77,7 @@ const NON_PREFERENCE_KEYS: &[&str] = &[
     "quick_groups",
     // Secret: sealed with the other secrets instead.
     "webdav_password",
+    "proxy_url",
     // Machine-local.
     "recent_connections",
     "command_history",
@@ -397,6 +398,7 @@ pub(crate) fn build_backup(
         file.preferences = Some(preference_map(config)?);
         if scope.secrets {
             bundle.webdav_password = config.webdav_password.clone();
+            bundle.proxy_url = config.proxy_url.clone();
         }
     }
     if let Some(passphrase) = passphrase {
@@ -728,6 +730,9 @@ impl ConfigStore {
             if let Some(bundle) = secrets {
                 if !bundle.webdav_password.is_empty() {
                     applied.webdav_password = bundle.webdav_password.clone();
+                }
+                if !bundle.proxy_url.is_empty() {
+                    applied.proxy_url = bundle.proxy_url.clone();
                 }
             }
             preview.preferences_differ = !same(&merged, &applied);

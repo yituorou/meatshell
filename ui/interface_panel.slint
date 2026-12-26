@@ -931,6 +931,11 @@ export component InterfacePanel inherits Rectangle {
     in-out property <bool> ssh-keepalive-enabled: true;
     in-out property <int> ssh-keepalive-interval: 30;
     in-out property <int> ssh-keepalive-max: 3;
+    // Outbound proxy for SSH / SFTP / Telnet (Settings › Connection, #667).
+    in-out property <string> proxy-mode: "env";   // "env" | "direct" | "custom"
+    in-out property <string> proxy-url;
+    in-out property <string> proxy-no-proxy;
+    in-out property <string> proxy-status;
     in-out property <bool> zen-mode: false;
     in-out property <bool> welcome-as-sidebar;
     in-out property <bool> quick-commands-as-sidebar;
@@ -1138,6 +1143,7 @@ export component InterfacePanel inherits Rectangle {
     callback set-extra-paste-shortcuts-enabled(bool);
     callback set-prompt-hint-enabled(bool);
     callback set-ssh-keepalive(bool /* enabled */, int /* interval s */, int /* max missed */);
+    callback save-proxy-settings(string /* mode */, string /* url */, string /* no_proxy */);
     callback set-zen-mode(bool);
     callback set-welcome-as-sidebar(bool);
     callback set-quick-commands-as-sidebar(bool);
@@ -2457,6 +2463,94 @@ export component InterfacePanel inherits Rectangle {
                             root.set-ssh-keepalive(true, root.ssh-keepalive-interval, v);
                         }
                     }
+                }
+
+                Rectangle { height: 18px; }
+                SectionHeader { text: root.lang-en ? "OUTBOUND PROXY" : "出站代理"; height: 24px; }
+                SettingRow {
+                    label: root.lang-en ? "Proxy mode" : "代理模式";
+                    desc: root.lang-en
+                        ? "Applies to SSH / SFTP / Telnet connections that leave the session proxy blank. An explicit session proxy always wins. Does not affect update checks or WebDAV."
+                        : "作用于会话里未单独填写代理的 SSH / SFTP / Telnet 连接；会话显式代理始终优先。不影响检查更新和 WebDAV。";
+                    show-divider: root.proxy-mode == "custom";
+                    HorizontalLayout {
+                        width: 330px;
+                        spacing: 6px;
+                        AuthChoice {
+                            label: root.lang-en ? "Environment" : "跟随环境变量";
+                            selected: root.proxy-mode == "env";
+                            clicked => {
+                                root.proxy-mode = "env";
+                                root.save-proxy-settings("env", root.proxy-url, root.proxy-no-proxy);
+                            }
+                        }
+                        AuthChoice {
+                            label: root.lang-en ? "Direct" : "直连";
+                            selected: root.proxy-mode == "direct";
+                            clicked => {
+                                root.proxy-mode = "direct";
+                                root.save-proxy-settings("direct", root.proxy-url, root.proxy-no-proxy);
+                            }
+                        }
+                        AuthChoice {
+                            label: root.lang-en ? "Custom" : "自定义";
+                            selected: root.proxy-mode == "custom";
+                            clicked => {
+                                root.proxy-mode = "custom";
+                                root.save-proxy-settings("custom", root.proxy-url, root.proxy-no-proxy);
+                            }
+                        }
+                    }
+                }
+                if root.proxy-mode == "custom" : VerticalLayout {
+                    padding-top: 10px;
+                    spacing: 4px;
+                    LabeledInput {
+                        label: root.lang-en ? "Proxy URL" : "代理地址";
+                        placeholder: "socks5://127.0.0.1:1080 / http://user:pass@host:8080";
+                        value <=> root.proxy-url;
+                        accepted => { root.save-proxy-settings(root.proxy-mode, root.proxy-url, root.proxy-no-proxy); }
+                    }
+                    Text {
+                        text: root.lang-en
+                            ? "Supports socks5:// and http://. Stored encrypted; applies to connections opened from now on."
+                            : "支持 socks5:// 与 http://；加密保存，对之后新建的连接生效。";
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.panel-font;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.proxy-mode != "direct" : VerticalLayout {
+                    padding-top: 10px;
+                    spacing: 4px;
+                    LabeledInput {
+                        label: root.lang-en ? "Bypass list (NO_PROXY)" : "绕过列表（NO_PROXY）";
+                        placeholder: "localhost, 10.*, 172.16.0.0/12, .corp.example";
+                        value <=> root.proxy-no-proxy;
+                        accepted => { root.save-proxy-settings(root.proxy-mode, root.proxy-url, root.proxy-no-proxy); }
+                    }
+                    Text {
+                        text: root.lang-en
+                            ? "Comma or space separated hosts, domain suffixes, wildcards, CIDR and optional :port. Merged with the NO_PROXY environment variable; matching hosts connect directly."
+                            : "逗号或空格分隔，支持主机名、域名后缀、通配符（如 10.*）、CIDR 和可选 :port；与系统 NO_PROXY 合并，命中的主机直连。";
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.panel-font;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        GhostButton {
+                            text: root.lang-en ? "Save" : "保存";
+                            clicked => { root.save-proxy-settings(root.proxy-mode, root.proxy-url, root.proxy-no-proxy); }
+                        }
+                    }
+                }
+                if root.proxy-status != "" : Text {
+                    text: root.proxy-status;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.panel-font;
+                    wrap: word-wrap;
                 }
             }
 

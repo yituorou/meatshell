@@ -13,6 +13,7 @@ pub(crate) mod known_hosts;
 pub(crate) mod ppk;
 #[path = "impls/proxy.rs"]
 pub(crate) mod proxy;
+pub(crate) use proxy::set_global_settings as set_proxy_settings;
 #[path = "impls/ssh.rs"]
 mod ssh;
 #[path = "impls/ssh_config.rs"]

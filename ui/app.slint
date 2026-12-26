@@ -993,6 +993,12 @@ export component AppWindow inherits Window {
     in-out property <int> ssh-keepalive-interval: 30;
     in-out property <int> ssh-keepalive-max: 3;
     callback set-ssh-keepalive(bool, int, int);
+    // Outbound proxy for SSH / SFTP / Telnet (Settings › Connection, #667).
+    in-out property <string> proxy-mode: "env";
+    in-out property <string> proxy-url;
+    in-out property <string> proxy-no-proxy;
+    in-out property <string> proxy-status;
+    callback save-proxy-settings(string, string, string);
     in-out property <bool> zen-mode: false;
     callback set-zen-mode(bool);
     // Zen empties/restores the whole dock stack without resizing the frame, so
@@ -6335,6 +6341,10 @@ export component AppWindow inherits Window {
                     ssh-keepalive-enabled <=> root.ssh-keepalive-enabled;
                     ssh-keepalive-interval <=> root.ssh-keepalive-interval;
                     ssh-keepalive-max <=> root.ssh-keepalive-max;
+                    proxy-mode <=> root.proxy-mode;
+                    proxy-url <=> root.proxy-url;
+                    proxy-no-proxy <=> root.proxy-no-proxy;
+                    proxy-status <=> root.proxy-status;
                     zen-mode <=> root.zen-mode;
                     welcome-as-sidebar <=> root.welcome-as-sidebar;
                     quick-commands-as-sidebar <=> root.quick-commands-as-sidebar;
@@ -6484,6 +6494,7 @@ export component AppWindow inherits Window {
                     set-extra-paste-shortcuts-enabled(v) => { root.set-extra-paste-shortcuts-enabled(v); }
                     set-prompt-hint-enabled(v) => { root.set-prompt-hint-enabled(v); }
                     set-ssh-keepalive(on, interval, max) => { root.set-ssh-keepalive(on, interval, max); }
+                    save-proxy-settings(mode, url, bypass) => { root.save-proxy-settings(mode, url, bypass); }
                     set-zen-mode(v) => { root.set-zen-mode(v); }
                     set-welcome-as-sidebar(v) => { root.set-welcome-as-sidebar(v); }
                     set-quick-commands-as-sidebar(v) => {

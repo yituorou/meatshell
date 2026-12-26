@@ -89,6 +89,9 @@ pub(crate) struct SecretBundle {
     pub(crate) credentials: BTreeMap<String, CredentialSecrets>,
     #[serde(default)]
     pub(crate) webdav_password: Secret,
+    /// Global outbound proxy URL (#667), which may embed `user:pass@`.
+    #[serde(default)]
+    pub(crate) proxy_url: Secret,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
