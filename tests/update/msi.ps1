@@ -34,6 +34,21 @@ if (-not $RunDirectory) {
     $productName = 'MeatShell Update Test ' + [IO.Path]::GetFileName($run).Substring(0, 8)
     $registryKey = 'Software\' + $productName
     $template = [IO.File]::ReadAllText((Join-Path $repo 'wix/main.wxs'))
+    Assert-True ($template.Contains('Name="CurrentMajorVersionNumber"')) 'MSI must read the Windows major version from the registry.'
+    Assert-True ($template.Contains('Name="CurrentBuildNumber"')) 'MSI must read the Windows build number from the registry.'
+    Assert-True ($template.Contains('WINDOWS_BUILD_NUMBER >= 14393')) 'MSI must require Windows 10 build 14393 or newer.'
+    [xml]$installerDefinition = $template
+    $launchCondition = $installerDefinition.SelectSingleNode("//*[local-name()='Condition']")
+    Assert-True ($null -ne $launchCondition) 'MSI launch condition is missing.'
+    $conditionText = $launchCondition.InnerText
+    Assert-True ($conditionText.Contains('Installed')) 'MSI launch condition must allow repair and uninstall.'
+    Assert-True ($conditionText.Contains('WINDOWS_MAJOR_VERSION >= "#10"')) 'MSI launch condition must require Windows major version 10 or newer.'
+    Assert-True ($conditionText.Contains('WINDOWS_BUILD_NUMBER >= 14393')) 'MSI launch condition must require Windows 10 build 14393 or newer.'
+    Assert-True (-not $conditionText.Contains('VersionNT64')) 'MSI must not use the compatibility-sensitive VersionNT64 property.'
+    $readme = [IO.File]::ReadAllText((Join-Path $repo 'README.md'))
+    Assert-True ($readme.Contains('系统要求 **Windows 10（1607）或更高，含 Windows Server 2016+**。')) 'README must state the Windows 10 1607 / Server 2016 minimum.'
+    $readmeEn = [IO.File]::ReadAllText((Join-Path $repo 'README.en.md'))
+    Assert-True ($readmeEn.Contains('Requires **Windows 10 (1607) or newer, including Windows Server 2016+**.')) 'English README must state the Windows 10 1607 / Server 2016 minimum.'
     $template = $template.Replace('encoding="windows-1252"', 'encoding="utf-8"')
     $template = $template.Replace('Name="meatshell"', ('Name="' + $productName + '"'))
     $template = $template.Replace('Software\meatshell', $registryKey).Replace('meatshell.exe', 'update-fixture.exe')
