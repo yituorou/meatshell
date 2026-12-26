@@ -796,6 +796,9 @@ impl ConfigStore {
         if let Some(plain) = Self::try_decrypt(key, cfg.webdav_password.as_str()) {
             cfg.webdav_password = Secret::new(plain);
         }
+        if let Some(plain) = Self::try_decrypt(key, cfg.proxy_url.as_str()) {
+            cfg.proxy_url = Secret::new(plain);
+        }
     }
 
     /// Fill every linked session's login from its saved credential (#526).
@@ -921,6 +924,7 @@ impl ConfigStore {
         };
         drop(load_lock);
         store.apply_ssh_keepalive();
+        store.apply_proxy_settings();
         store.apply_external_editor();
         // Persist the migration so it runs exactly once (and so a later opt-out —
         // e.g. turning the welcome sidebar back off — isn't reverted next launch).
@@ -2205,6 +2209,45 @@ impl ConfigStore {
             self.ssh_keepalive_max(),
         );
     }
+    /// Outbound SSH / SFTP / Telnet proxy mode (#667): "env" (default),
+    /// "direct" or "custom".
+    pub fn proxy_mode(&self) -> &str {
+        match self.cache.proxy_mode.as_str() {
+            "direct" => "direct",
+            "custom" => "custom",
+            _ => "env",
+        }
+    }
+    /// Global outbound proxy URL for `proxy_mode = "custom"`.
+    pub fn proxy_url(&self) -> &str {
+        self.cache.proxy_url.as_str()
+    }
+    /// Saved bypass list merged with `NO_PROXY` (see `proxy_bypassed`).
+    pub fn proxy_no_proxy(&self) -> &str {
+        &self.cache.proxy_no_proxy
+    }
+    /// Store the outbound proxy settings and push them to the SSH layer;
+    /// connections opened from now on use them (#667).
+    pub fn set_proxy_settings(&mut self, mode: &str, url: &str, no_proxy: &str) {
+        let mode = match mode.trim() {
+            "direct" => "direct",
+            "custom" => "custom",
+            _ => "env",
+        };
+        self.cache.proxy_mode = mode.to_string();
+        self.cache.proxy_url = Secret::new(url.trim().to_string());
+        self.cache.proxy_no_proxy = no_proxy.trim().to_string();
+        self.apply_proxy_settings();
+    }
+    /// Push the saved proxy settings into the SSH layer. Called on load so the
+    /// GUI, `meatshell mcp serve` and automation all use the saved values.
+    fn apply_proxy_settings(&self) {
+        crate::ssh::set_proxy_settings(
+            self.proxy_mode(),
+            self.proxy_url(),
+            self.proxy_no_proxy(),
+        );
+    }
     pub fn sftp_panel_width(&self) -> f32 {
         let w = self.cache.sftp_panel_width;
         if w <= 0.0 {
@@ -2803,6 +2846,10 @@ impl ConfigStore {
         {
             let enc = Self::encrypt(&self.key, disk.webdav_password.as_str())?;
             disk.webdav_password = Secret::new(enc);
+        }
+        if !disk.proxy_url.is_empty() && !disk.proxy_url.is_local_ciphertext() {
+            let enc = Self::encrypt(&self.key, disk.proxy_url.as_str())?;
+            disk.proxy_url = Secret::new(enc);
         }
         let raw = serde_json::to_string_pretty(&disk)?;
         // Write to a sibling temp file then rename — cheap atomicity.
@@ -3820,6 +3867,48 @@ mod tests {
         assert!(migrate_defaults(&mut with_backdrop));
         assert!((with_backdrop.wallpaper_overlay - 0.2).abs() < f32::EPSILON);
         assert!(with_backdrop.wallpaper_gap_dim.is_none());
+    }
+
+    #[test]
+    fn outbound_proxy_settings_round_trip_and_encrypt_at_rest() {
+        let mut store = temp_store();
+        // Legacy / fresh configs default to following the environment.
+        assert_eq!(store.proxy_mode(), "env");
+        assert_eq!(store.proxy_url(), "");
+        assert_eq!(store.proxy_no_proxy(), "");
+
+        store.set_proxy_settings(
+            "custom",
+            " socks5://user:secret@127.0.0.1:1080 ",
+            " 10.*, .corp.example ",
+        );
+        assert_eq!(store.proxy_mode(), "custom");
+        assert_eq!(store.proxy_url(), "socks5://user:secret@127.0.0.1:1080");
+        assert_eq!(store.proxy_no_proxy(), "10.*, .corp.example");
+
+        store.set_proxy_settings("direct", "socks5://127.0.0.1:1080", "");
+        assert_eq!(store.proxy_mode(), "direct");
+        // Unknown modes normalize to the legacy default.
+        store.set_proxy_settings("bogus", "", "");
+        assert_eq!(store.proxy_mode(), "env");
+
+        store.set_proxy_settings(
+            "custom",
+            "socks5://user:secret@127.0.0.1:1080",
+            "10.*, 172.16.0.0/12",
+        );
+        store.save().unwrap();
+        let raw = fs::read_to_string(&store.path).unwrap();
+        assert!(!raw.contains("secret"), "proxy credentials must be encrypted at rest");
+        let mut disk: ConfigFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(disk.proxy_mode, "custom");
+        assert_eq!(disk.proxy_no_proxy, "10.*, 172.16.0.0/12");
+        assert!(disk.proxy_url.as_str().starts_with(ConfigStore::ENC_PREFIX));
+        ConfigStore::decrypt_local_secrets(&store.key, &mut disk);
+        assert_eq!(disk.proxy_url.as_str(), "socks5://user:secret@127.0.0.1:1080");
+        // Do not leave the process-wide proxy settings pointing at the fixture.
+        store.set_proxy_settings("env", "", "");
+        let _ = fs::remove_file(&store.path);
     }
 
     #[test]

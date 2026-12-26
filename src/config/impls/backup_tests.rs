@@ -79,18 +79,24 @@ fn source_config() -> ConfigFile {
     config.quick_groups = vec!["ops".into()];
     config.font_size = 17;
     config.webdav_password = Secret::new("synthetic-webdav-pass");
+    config.proxy_mode = "custom".into();
+    config.proxy_no_proxy = "10.*, 172.16.0.0/12".into();
+    config.proxy_url = Secret::new(
+        "socks5://puser:synthetic-global-proxy-pass@proxy.example.invalid:1080",
+    );
     config.window_width = 1234.0;
     config.download_dir = "/synthetic/downloads".into();
     config
 }
 
-const ALL_SECRETS: [&str; 6] = [
+const ALL_SECRETS: [&str; 7] = [
     "synthetic-password",
     "synthetic-inline-key",
     "synthetic-proxy-pass",
     "synthetic-trigger-response",
     "synthetic-credential-pass",
     "synthetic-webdav-pass",
+    "synthetic-global-proxy-pass",
 ];
 
 fn remove_fixture(store: &ConfigStore) {
@@ -183,6 +189,12 @@ fn full_restore_on_a_fresh_profile_brings_everything_back() {
         store.cache.webdav_password.as_str(),
         "synthetic-webdav-pass"
     );
+    assert_eq!(store.cache.proxy_mode, "custom");
+    assert_eq!(store.cache.proxy_no_proxy, "10.*, 172.16.0.0/12");
+    assert_eq!(
+        store.cache.proxy_url.as_str(),
+        "socks5://puser:synthetic-global-proxy-pass@proxy.example.invalid:1080"
+    );
     assert_eq!(store.cache.session_group_order, ["Synthetic Group"]);
     // Machine-local settings stay as they were here.
     assert_eq!(store.cache.window_width, 800.0);
@@ -248,6 +260,10 @@ fn conflicts_are_kept_unless_overwrite_is_chosen() {
     assert_eq!(
         store.cache.webdav_password.as_str(),
         "synthetic-webdav-pass"
+    );
+    assert_eq!(
+        store.cache.proxy_url.as_str(),
+        "socks5://puser:synthetic-global-proxy-pass@proxy.example.invalid:1080"
     );
     assert_eq!(store.cache.quick_commands[0].command, "uptime");
     assert_eq!(store.cache.font_size, 17);

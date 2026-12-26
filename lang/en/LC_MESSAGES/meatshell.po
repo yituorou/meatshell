@@ -528,8 +528,8 @@ msgstr "Import ~/.ssh/config"
 msgid "Proxy (optional)"
 msgstr "Proxy (optional)"
 
-msgid "No proxy — use $ALL_PROXY or connect directly"
-msgstr "No proxy — use $ALL_PROXY or connect directly"
+msgid "No proxy — follow the global proxy setting"
+msgstr "No proxy — follow the global proxy setting"
 
 msgid "Leave blank to use $ALL_PROXY or connect directly"
 msgstr "Leave blank to use $ALL_PROXY or connect directly"

@@ -460,6 +460,24 @@ pub struct ConfigFile {
     /// 0 = default (3).
     #[serde(default)]
     pub ssh_keepalive_max: u32,
+    /// Outbound proxy mode for SSH / SFTP / Telnet (#667): "env" (default,
+    /// follow ALL_PROXY when a session names no proxy), "direct" (ignore proxy
+    /// environment variables; only an explicit session proxy connects through a
+    /// proxy), or "custom" (use `proxy_url` when a session names no proxy).
+    /// Empty/unknown = "env".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proxy_mode: String,
+    /// Global proxy URL for `proxy_mode = "custom"`, e.g.
+    /// "socks5://127.0.0.1:1080" or "http://user:pass@host:8080". Encrypted at
+    /// rest like other credentials.
+    #[serde(default, skip_serializing_if = "Secret::is_empty")]
+    pub proxy_url: Secret,
+    /// Saved bypass list merged with the NO_PROXY environment variable (#667):
+    /// comma/space-separated exact hosts, domain suffixes, `*` wildcards, CIDR
+    /// ranges and optional `:port`. Applies to proxies derived from env or the
+    /// global mode, never to an explicit session proxy.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proxy_no_proxy: String,
     /// Disable the startup "new version available" check (#184). Default false =
     /// keep checking (preserves existing behaviour for upgrading users); turning
     /// it on stops the GitHub releases query and the banner.
