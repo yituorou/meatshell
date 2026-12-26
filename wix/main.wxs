@@ -32,16 +32,32 @@
             SummaryCodepage="1252"/>
 
         <!--
-          The GUI stack (winit/Slint) imports SystemParametersInfoForDpi, which
-          arrived with Windows 10 1607; on Windows 8.1 / Server 2012 R2 the
-          binary only fails at launch with "entry point not found" (#639).
-          VersionNT 1000 = Windows 10/11 and Server 2016+; 8.1 / 2012 R2 report
-          603. `Installed` keeps repair and uninstall working on a machine that
-          no longer qualifies.
+          The GUI stack imports SystemParametersInfoForDpi, introduced in
+          Windows 10 1607. VersionNT64 can still report 603 on Windows 10/11
+          when compatibility settings are in effect, so detect the OS using
+          CurrentMajorVersionNumber and CurrentBuildNumber instead (#670).
+          Installed keeps repair and uninstall working on an older machine.
         -->
-        <Condition Message="meatshell needs Windows 10 (1607) or newer. Windows 8.1 and Windows Server 2012 R2 are not supported: the GUI needs the SystemParametersInfoForDpi API introduced in Windows 10 1607.">
-            Installed OR (VersionNT64 &gt;= 1000)
-        </Condition>
+        <Property Id="WINDOWS_MAJOR_VERSION" Secure="yes">
+            <RegistrySearch Id="WindowsMajorVersionSearch"
+                Root="HKLM"
+                Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                Name="CurrentMajorVersionNumber"
+                Type="raw"
+                Win64="yes"/>
+        </Property>
+        <Property Id="WINDOWS_BUILD_NUMBER" Secure="yes">
+            <RegistrySearch Id="WindowsBuildNumberSearch"
+                Root="HKLM"
+                Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                Name="CurrentBuildNumber"
+                Type="raw"
+                Win64="yes"/>
+        </Property>
+        <Condition Message="meatshell needs Windows 10 (1607) or newer. Windows 8.1 and Windows Server 2012 R2 are not supported: the GUI needs the SystemParametersInfoForDpi API introduced in Windows 10 1607."><![CDATA[
+            Installed OR (WINDOWS_MAJOR_VERSION >= "#10" AND
+                (WINDOWS_MAJOR_VERSION > "#10" OR WINDOWS_BUILD_NUMBER >= 14393))
+        ]]></Condition>
 
         <!-- Replace an older install in place instead of erroring out. -->
         <MajorUpgrade

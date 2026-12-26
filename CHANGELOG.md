@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **修复 Windows 10 上 MSI 安装器误报系统版本过低（#670）。** `VersionNT64` 在部分 Windows 10/11 环境会受兼容性设置影响，错误报告为旧版本，导致 MSI 拒绝安装。现在安装器改读注册表中的 Windows 主版本与 Build，允许 Windows 10 Build 14393（1607）及更高版本，同时保留 Windows Server 2016+ 支持；README 已注明系统要求。
+- **Fixed the MSI installer rejecting Windows 10 as too old (#670).** Compatibility settings can make `VersionNT64` report an older version on Windows 10/11. The installer now reads the Windows major version and build from the registry, allowing Windows 10 Build 14393 (1607)+ and Windows Server 2016+; the README states the requirement.
+
 ## [0.8.9] - 2026-12-25
 
 - **有壁纸时菜单更清楚了。** 右键菜单、下拉菜单和终端里的补全列表经常盖在文字上，原来的半透明底色会让下面的终端输出透出来，看不清菜单项；现在它们使用接近实色的底色。设置等弹窗的透明效果不变。
