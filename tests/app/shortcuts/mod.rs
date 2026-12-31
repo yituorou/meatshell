@@ -58,6 +58,11 @@ fn default_terminal_behaviour_is_preserved_on_windows() {
     assert_eq!(km.match_event(&ev(false, "\t", true, false, false, false), false, true), Some("next-tab"));
     assert_eq!(km.match_event(&ev(false, "\u{19}", true, false, false, true), false, true), Some("prev-tab"));
     assert_eq!(km.match_event(&ev(false, "\u{19}", true, false, false, false), false, true), Some("prev-tab"));
+    // Close tab (#674): Ctrl+Shift+W, while Ctrl+W still reaches the shell as ^W.
+    assert_eq!(km.match_event(&ev(false, "W", true, false, false, true), false, true), Some("close-tab"));
+    // Plain Ctrl+W arrives as the control byte ^W and is not a bindable chord,
+    // so it keeps going to the shell.
+    assert!(Chord::from_event(false, "\u{17}", true, false, false, false).is_none());
     // Zoom: "+" with or without Shift, and ^_ for Ctrl+-.
     assert_eq!(km.match_event(&ev(false, "+", true, false, false, true), false, true), Some("zoom-in"));
     assert_eq!(km.match_event(&ev(false, "=", true, false, false, false), false, true), Some("zoom-in"));
@@ -77,6 +82,9 @@ fn mac_uses_cmd_for_app_shortcuts_and_physical_ctrl_for_tabs() {
     assert_eq!(km.match_event(&ev(true, "c", false, true, false, false), false, true), Some("interrupt"));
     assert_eq!(km.match_event(&ev(true, "\t", false, true, false, false), false, true), Some("next-tab"));
     assert_eq!(km.match_event(&ev(true, "v", true, false, false, false), true, true), Some("paste"));
+    // Close tab is ⌘W; physical Ctrl+W still belongs to the shell.
+    assert_eq!(km.match_event(&ev(true, "w", true, false, false, false), false, true), Some("close-tab"));
+    assert_eq!(km.match_event(&ev(true, "w", false, true, false, false), false, true), None);
     assert_eq!(Chord::parse("Alt+Shift+Cmd+K").unwrap().display(true), "⌥⇧⌘K");
 }
 

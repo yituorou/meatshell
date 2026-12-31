@@ -72,6 +72,10 @@ pub(crate) const ACTIONS: &[ActionDef] = &[
         default_pc: "Ctrl+Tab", default_mac: "Ctrl+Tab" },
     ActionDef { id: "prev-tab", section: Section::Tabs, en: "Previous tab", zh: "上一个标签页",
         default_pc: "Ctrl+Shift+Tab", default_mac: "Ctrl+Shift+Tab" },
+    // Ctrl+W is the shell's word-erase (^W), so the PC default carries Shift.
+    // On macOS the tab shortcut is Cmd+W, which the shell never sees anyway.
+    ActionDef { id: "close-tab", section: Section::Tabs, en: "Close tab", zh: "关闭标签页",
+        default_pc: "Ctrl+Shift+W", default_mac: "Cmd+W" },
     ActionDef { id: "new-window", section: Section::Window, en: "New window", zh: "新建窗口",
         default_pc: "Ctrl+Shift+N", default_mac: "Shift+Cmd+N" },
     ActionDef { id: "zen", section: Section::Window, en: "Toggle zen (focus) mode", zh: "切换专注模式",
