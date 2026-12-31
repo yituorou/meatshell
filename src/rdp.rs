@@ -188,12 +188,15 @@ fn with_account<R>(
     action(&account)
 }
 
-/// Split `DOMAIN\user` / `user@domain` into its parts; plain names pass through.
+/// Split `DOMAIN\user` into its parts; plain names pass through.
+///
+/// An `@` is left alone: an email address is a complete user name (a Microsoft
+/// account, or a UPN the server resolves itself), and splitting it turned
+/// `someone@example.com` into user `someone` of domain `example.com` — the
+/// server only ever saw `someone` (#673). mstsc and FreeRDP both accept the
+/// address verbatim in the user field.
 pub(crate) fn split_user_domain(user: &str) -> (String, String) {
     if let Some((domain, name)) = user.split_once('\\') {
-        return (name.to_string(), domain.to_string());
-    }
-    if let Some((name, domain)) = user.split_once('@') {
         return (name.to_string(), domain.to_string());
     }
     (user.to_string(), String::new())
@@ -1279,14 +1282,25 @@ mod tests {
             ("alice".to_string(), "CONTOSO".to_string())
         );
         assert_eq!(
-            split_user_domain("alice@contoso.com"),
-            ("alice".to_string(), "contoso.com".to_string())
-        );
-        assert_eq!(
             split_user_domain("alice"),
             ("alice".to_string(), String::new())
         );
         assert_eq!(split_user_domain(""), (String::new(), String::new()));
+    }
+
+    /// #673: an email login is the whole user name. Splitting on the `@` cut
+    /// `aaaa@qq.com` down to `aaaa` with `qq.com` as the domain, so both the
+    /// built-in tab and mstsc/FreeRDP sent a user that does not exist.
+    #[test]
+    fn an_email_user_name_is_not_split_into_domain() {
+        assert_eq!(
+            split_user_domain("aaaa@qq.com"),
+            ("aaaa@qq.com".to_string(), String::new())
+        );
+        assert_eq!(
+            split_user_domain("first.last@example.com"),
+            ("first.last@example.com".to_string(), String::new())
+        );
     }
 
     #[test]
