@@ -215,9 +215,12 @@ fn friendly_sftp_error(err: &anyhow::Error) -> String {
     .iter()
     .any(|k| chain.contains(k));
     if permission_like {
+        // Routers such as OpenWrt ship without an SFTP server until
+        // `openssh-sftp-server` is installed, which shows up as a refused
+        // subsystem request; name the fix so the user is not left guessing (#645).
         t(
-            "SFTP 不可用,请检查是否有访问权限(服务器可能未开放 SFTP)",
-            "SFTP unavailable — check whether you have permission (server may not allow SFTP)",
+            "SFTP 不可用：请检查访问权限，或服务器未安装 SFTP 服务（OpenWrt 等需安装 openssh-sftp-server）",
+            "SFTP unavailable — check permissions, or the server has no SFTP service installed (on OpenWrt install openssh-sftp-server)",
         )
         .to_string()
     } else {
@@ -4937,5 +4940,23 @@ also-bad
         let need = cache.apply(&mut second);
         assert!(need.is_complete());
         assert!(second.iter().all(|e| e.owner.as_deref() == Some("alice")));
+    }
+}
+
+#[cfg(test)]
+mod sftp_error_hint_tests {
+    use super::friendly_sftp_error;
+
+    /// #645: a router without an SFTP server (OpenWrt's default) refuses the
+    /// subsystem; the hint names the package to install instead of only
+    /// talking about permissions.
+    #[test]
+    fn a_refused_subsystem_names_the_sftp_server_package() {
+        let err = anyhow::anyhow!("failed to request subsystem sftp: administratively prohibited");
+        let message = friendly_sftp_error(&err);
+        assert!(
+            message.contains("openssh-sftp-server"),
+            "unexpected hint: {message}"
+        );
     }
 }
