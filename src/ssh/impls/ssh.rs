@@ -791,6 +791,15 @@ fn ready_for_prompt_setup(current_line: &str) -> bool {
     if text.is_empty() || text.ends_with([':', '?', '：', '？', ')', ']', '）', '】']) {
         return false;
     }
+    // A command's own output can sit quiet for longer than the settle time
+    // (`ping`, `apt`, a slow build): that is not a prompt, and typing the
+    // setup into it polluted the command (#677). Only a row that ends like a
+    // shell prompt — `$`, `#`, `%`, `>`, or the usual fancy-prompt glyphs —
+    // is offered the setup. Anything else simply leaves shell integration
+    // off for this session, which is the safe failure.
+    if !text.ends_with(['$', '#', '%', '>', '\u{276f}', '\u{279c}', '\u{3bb}', '\u{bb}', '\u{203a}', '\u{2192}', '\u{2794}']) {
+        return false;
+    }
     let lower = text.to_ascii_lowercase();
     !(lower.contains("y/n") || lower.contains("yes/no"))
 }
@@ -809,11 +818,8 @@ enum PreSetupInput {
     Submitted,
 }
 
-fn classify_pre_setup_input(bytes: &[u8]) -> PreSetupInput {
-    if bytes.iter().any(|&b| matches!(b, b'\r' | b'\n' | 0x03 | 0x04)) {
-        return PreSetupInput::Submitted;
-    }
-    let is_reply = match bytes {
+fn is_terminal_reply(bytes: &[u8]) -> bool {
+    match bytes {
         [0x1b, b']', ..] => true,                       // OSC reply (colours)
         [0x1b, b'[', b'I'] | [0x1b, b'[', b'O'] => true, // focus in / out
         [0x1b, b'[', rest @ ..] => {
@@ -828,8 +834,27 @@ fn classify_pre_setup_input(bytes: &[u8]) -> PreSetupInput {
                 && params.iter().all(|&b| b.is_ascii_digit() || b == b';')
         }
         _ => false,
-    };
-    if is_reply {
+    }
+}
+
+fn classify_pre_setup_input(bytes: &[u8]) -> PreSetupInput {
+    // A batch can hold Enter followed by the next line's typing (a paste, or
+    // fast typing coalesced by the terminal). Looking at the whole batch and
+    // calling it a submission let the setup go out on top of that line, so
+    // the two ran together (#677). Only the bytes after the last line break
+    // decide: nothing left is a submission, typing is a line in progress.
+    if let Some(i) = bytes
+        .iter()
+        .rposition(|&b| matches!(b, b'\r' | b'\n' | 0x03 | 0x04))
+    {
+        let tail = &bytes[i + 1..];
+        return if tail.is_empty() || is_terminal_reply(tail) {
+            PreSetupInput::Submitted
+        } else {
+            PreSetupInput::Editing
+        };
+    }
+    if is_terminal_reply(bytes) {
         PreSetupInput::TerminalReply
     } else {
         PreSetupInput::Editing
@@ -5491,6 +5516,28 @@ mod prompt_setup_echo_tests {
         assert_eq!(classify_pre_setup_input(b"\r"), Submitted);
         assert_eq!(classify_pre_setup_input(b"y\r"), Submitted);
         assert_eq!(classify_pre_setup_input(&[3]), Submitted);
+        // Enter followed by the next line's typing in one batch is a line in
+        // progress, not a submission (#677).
+        assert_eq!(classify_pre_setup_input(b"\rls -l"), Editing);
+        assert_eq!(classify_pre_setup_input(b"y\n\x1b[A"), Editing);
+        assert_eq!(classify_pre_setup_input(b"\r\x1b[24;80R"), Submitted);
+    }
+
+    /// #677: a command's output that happens to pause longer than the settle
+    /// time is not a prompt, so the setup is never typed into it.
+    #[test]
+    fn command_output_rows_are_not_prompts() {
+        for row in [
+            "cd: too many arguments",
+            "[meatshell] -L 127.0.0.1:3080 监听失败 / bind failed: Address already in use (os error 48)",
+            "Reading package lists... Done",
+            "64 bytes from 192.168.1.1: icmp_seq=1 ttl=64 time=0.42 ms",
+            "user@host:~$ ls -l",
+        ] {
+            let mut line = String::new();
+            track_current_line(&mut line, row);
+            assert!(!ready_for_prompt_setup(&line), "{row:?}");
+        }
     }
 
     #[test]
