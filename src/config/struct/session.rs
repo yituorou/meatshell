@@ -104,6 +104,9 @@ fn default_rdp_height() -> u16 {
 fn default_rdp_cert_policy() -> String { "ignore".into() }
 fn default_rdp_network() -> String { "auto".into() }
 fn default_rdp_clipboard() -> bool { true }
+/// The built-in tab has always sent every key to the remote desktop; keep that
+/// for sessions saved before the setting existed (#673).
+fn default_rdp_capture_keys() -> bool { true }
 
 /// Per-session override of the global session-log setting (#265).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -336,6 +339,12 @@ pub struct Session {
     pub rdp_clipboard: bool,
     #[serde(default)]
     pub rdp_gfx: bool,
+    /// Built-in RDP tab: send every key to the remote desktop instead of
+    /// letting MeatShell's own shortcuts act (#673). Off keeps close-tab,
+    /// new-window, tab cycling, zoom, zen and fullscreen working while the
+    /// desktop is focused.
+    #[serde(default = "default_rdp_capture_keys")]
+    pub rdp_capture_keys: bool,
     /// One FreeRDP argument or supported bilingual alias per line.
     #[serde(default)]
     pub rdp_extra_args: String,
@@ -465,6 +474,23 @@ mod x11_config_tests {
         assert!(!restored.x11_forwarding_enabled);
         assert!(restored.x11_display.is_empty());
         assert!(restored.x11_xauthority.is_empty());
+    }
+
+    /// #673: sessions saved before the setting existed keep the old behaviour
+    /// (every key goes to the remote desktop), and the choice round-trips.
+    #[test]
+    fn rdp_capture_keys_defaults_to_on_and_round_trips() {
+        assert!(Session::new_empty().rdp_capture_keys);
+        let mut value = serde_json::to_value(Session::new_empty()).unwrap();
+        value.as_object_mut().unwrap().remove("rdp_capture_keys");
+        let restored: Session = serde_json::from_value(value).unwrap();
+        assert!(restored.rdp_capture_keys);
+
+        let mut custom = Session::new_empty();
+        custom.rdp_capture_keys = false;
+        let restored: Session =
+            serde_json::from_value(serde_json::to_value(custom).unwrap()).unwrap();
+        assert!(!restored.rdp_capture_keys);
     }
 
     #[test]
@@ -632,6 +658,7 @@ impl Session {
             rdp_sound: false,
             rdp_clipboard: true,
             rdp_gfx: false,
+            rdp_capture_keys: true,
             rdp_extra_args: String::new(),
             encoding: default_encoding(),
             vt100_drawing: default_vt100_drawing(),

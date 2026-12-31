@@ -1459,6 +1459,7 @@ export component AppWindow inherits Window {
     in-out property <bool> dialog-rdp-sound: false;
     in-out property <bool> dialog-rdp-clipboard: true;
     in-out property <bool> dialog-rdp-gfx: false;
+    in-out property <bool> dialog-rdp-capture-keys: true;
     in-out property <string> dialog-rdp-extra-args: "";
     in-out property <bool> dialog-rdp-show-advanced: false;
     in-out property <string> dialog-rdp-preview: "";
@@ -3178,6 +3179,17 @@ export component AppWindow inherits Window {
                         resize(w, h) => { root.rdp-resize(rdp.id, w, h); }
                         key-text(text, down, modifiers) => { root.rdp-key-text(rdp.id, text, down, modifiers); }
                         key-special(id, down) => { root.rdp-key-special(rdp.id, id, down); }
+                        // Only consulted when the session has shortcut capture
+                        // off (#673); with capture on every key goes remote.
+                        match-shortcut(t, c, m, a, s) => {
+                            return root.match-shortcut(t, c, m, a, s, false);
+                        }
+                        close-tab-key() => { root.pane-tab-closed(pane.id, rdp.id); }
+                        new-window-key() => { root.new-window-clicked(); }
+                        cycle-tab(reverse) => { root.cycle-tab(reverse); }
+                        zoom-key(direction, window-wide) => { root.zoom-term-font(rdp.id, direction, window-wide); }
+                        zen-key() => { root.toggle-zen-key(); }
+                        fullscreen-key() => { root.toggle-term-fullscreen(); }
                     }
 
                     // Windows may show the terminal model being reconstructed when
@@ -5696,6 +5708,7 @@ export component AppWindow inherits Window {
         draft-rdp-sound <=> root.dialog-rdp-sound;
         draft-rdp-clipboard <=> root.dialog-rdp-clipboard;
         draft-rdp-gfx <=> root.dialog-rdp-gfx;
+        draft-rdp-capture-keys <=> root.dialog-rdp-capture-keys;
         draft-rdp-extra-args <=> root.dialog-rdp-extra-args;
         show-rdp-advanced <=> root.dialog-rdp-show-advanced;
         rdp-preview <=> root.dialog-rdp-preview;

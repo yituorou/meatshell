@@ -484,12 +484,26 @@ fn clamp(value: i16, fallback: i16) -> u16 {
 /// makes CJK input work. A chord (Ctrl/Alt held) cannot be expressed that way,
 /// so it is replayed with the letter's US scan code between synthesized
 /// modifier presses.
-fn text_inputs(text: &str, down: bool, modifiers: i32) -> Vec<Input> {
+pub(super) fn text_inputs(text: &str, down: bool, modifiers: i32) -> Vec<Input> {
     let ctrl = modifiers & 1 != 0;
     let alt = modifiers & 2 != 0;
     let Some(ch) = text.chars().next() else {
         return Vec::new();
     };
+
+    // More than one character is an IME commit (or a paste): every character
+    // is its own text event pair, in order. The call comes once for the down
+    // half and once for the release half, so only the first emits (#673).
+    if !ctrl && !alt && text.chars().nth(1).is_some() {
+        let mut events = Vec::new();
+        if down {
+            for ch in text.chars() {
+                events.push(Input::Text { ch, down: true });
+                events.push(Input::Text { ch, down: false });
+            }
+        }
+        return events;
+    }
 
     if (ctrl || alt) && !ch.is_control() {
         let Some((code, extended)) = scan_for_char(ch) else {
@@ -594,6 +608,7 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             pointer_image: slint::Image::default(),
             pointer_w: 0,
             pointer_h: 0,
+            capture_keys: session.rdp_capture_keys,
             pointer_hot_x: 0,
             pointer_hot_y: 0,
             note: String::new().into(),

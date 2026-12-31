@@ -389,3 +389,27 @@ fn a_burst_of_frames_keeps_only_one_publish_in_flight() {
         "the frame after a publish never went out"
     );
 }
+
+/// #673: IME commits arrive as one string (e.g. "你好"), not as key presses.
+/// Every character becomes its own down/up text pair, in order, and the
+/// release half of the same call sends nothing.
+#[test]
+fn an_ime_commit_sends_each_character_once_in_order() {
+    let chars = |inputs: Vec<crate::rdp_live::Input>| -> Vec<(char, bool)> {
+        inputs
+            .iter()
+            .map(|input| match input {
+                crate::rdp_live::Input::Text { ch, down } => (*ch, *down),
+                _ => panic!("expected a text input"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        chars(rdp_tabs::text_inputs("你好", true, 0)),
+        vec![('你', true), ('你', false), ('好', true), ('好', false)]
+    );
+    assert!(rdp_tabs::text_inputs("你好", false, 0).is_empty());
+    // A single key is unchanged: one text event per press / release.
+    assert_eq!(chars(rdp_tabs::text_inputs("a", true, 0)), vec![('a', true)]);
+    assert_eq!(chars(rdp_tabs::text_inputs("a", false, 0)), vec![('a', false)]);
+}

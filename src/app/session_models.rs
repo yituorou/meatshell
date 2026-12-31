@@ -836,6 +836,7 @@ pub(super) fn session_from_draft(
         rdp_sound: draft.rdp_sound,
         rdp_clipboard: draft.rdp_clipboard,
         rdp_gfx: draft.rdp_gfx,
+        rdp_capture_keys: draft.rdp_capture_keys,
         rdp_extra_args: draft.rdp_extra_args.to_string(),
     }
 }
