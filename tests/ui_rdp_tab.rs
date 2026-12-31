@@ -147,6 +147,7 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         pointer_hot_x: 0,
         pointer_hot_y: 0,
         note: SharedString::default(),
+        capture_keys: true,
     }
 }
 

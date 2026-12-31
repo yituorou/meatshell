@@ -608,6 +608,7 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             pointer_image: slint::Image::default(),
             pointer_w: 0,
             pointer_h: 0,
+            capture_keys: session.rdp_capture_keys,
             pointer_hot_x: 0,
             pointer_hot_y: 0,
             note: String::new().into(),

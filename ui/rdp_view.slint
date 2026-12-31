@@ -42,6 +42,10 @@ export struct RdpTabState {
     // picture did with the files, since the far side is where they land and
     // nothing local changes on screen. Empty when there is nothing to say.
     note: string,
+    // Send every key to the remote desktop (#673). Off lets MeatShell's own
+    // shortcuts (close tab, new window, tab cycling, zoom, zen, fullscreen)
+    // act while the desktop is focused.
+    capture-keys: bool,
 }
 
 export component RdpView inherits Rectangle {
@@ -57,6 +61,14 @@ export component RdpView inherits Rectangle {
     callback zoom(int, int, int);               // x, y, notches (negative = out)
     callback key-text(string, bool, int);       // text, down, modifiers
     callback key-special(int, bool);            // key id, down
+    // App shortcuts, consulted only when `info.capture-keys` is off (#673).
+    callback match-shortcut(string, bool, bool, bool, bool) -> string;
+    callback close-tab-key();
+    callback new-window-key();
+    callback cycle-tab(bool /* reverse */);
+    callback zoom-key(int /* direction */, bool /* window-wide */);
+    callback zen-key();
+    callback fullscreen-key();
     // The pane's own size, in logical pixels, whenever it changes. The client
     // asks the server for a desktop of exactly this size, so the frame fills
     // the tab instead of being letterboxed inside it.
@@ -177,12 +189,24 @@ export component RdpView inherits Rectangle {
                 text-cursor-width: 0px;
                 single-line: true;
                 key-pressed(e) => {
-                    root.handle-key(e.text, true, e.modifiers);
-                    accept
+                    if (!root.info.capture-keys && root.run-shortcut(e.text, e.modifiers)) {
+                        accept
+                    } else {
+                        root.handle-key(e.text, true, e.modifiers);
+                        accept
+                    }
                 }
                 key-released(e) => {
-                    root.handle-key(e.text, false, e.modifiers);
-                    accept
+                    // A press consumed as an app shortcut must swallow its
+                    // release too, or the remote sees a lone key-up.
+                    if (!root.info.capture-keys
+                            && root.match-shortcut(e.text, e.modifiers.control,
+                                e.modifiers.meta, e.modifiers.alt, e.modifiers.shift) != "") {
+                        accept
+                    } else {
+                        root.handle-key(e.text, false, e.modifiers);
+                        accept
+                    }
                 }
                 edited => {
                     if (self.preedit-text == "" && self.text != "") {
@@ -468,6 +492,36 @@ export component RdpView inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
+    }
+
+    // With shortcut capture off, the same window shortcuts a focused terminal
+    // honours act here instead of going to the remote desktop (#673). Returns
+    // false for keys that belong to the remote side.
+    function run-shortcut(text: string, m: KeyboardModifiers) -> bool {
+        let act = root.match-shortcut(text, m.control, m.meta, m.alt, m.shift);
+        if (act == "") { return false; }
+        if (act == "close-tab") {
+            root.close-tab-key();
+        } else if (act == "new-window") {
+            root.new-window-key();
+        } else if (act == "next-tab" || act == "prev-tab") {
+            root.cycle-tab(act == "prev-tab");
+        } else if (act == "zen") {
+            root.zen-key();
+        } else if (act == "fullscreen") {
+            root.fullscreen-key();
+        } else if (act == "zoom-in" || act == "zoom-out" || act == "zoom-reset"
+                || act == "zoom-in-all" || act == "zoom-out-all" || act == "zoom-reset-all") {
+            root.zoom-key(
+                (act == "zoom-in" || act == "zoom-in-all") ? 1
+                    : (act == "zoom-out" || act == "zoom-out-all") ? -1 : 0,
+                act == "zoom-in-all" || act == "zoom-out-all" || act == "zoom-reset-all");
+        } else {
+            // Terminal-only actions (copy, paste, find, …) stay with the
+            // remote desktop, which has its own clipboard.
+            return false;
+        }
+        return true;
     }
 
     // Keyboard: named keys travel as a small id (their scan code lives in Rust,

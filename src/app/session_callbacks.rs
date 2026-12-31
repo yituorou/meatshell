@@ -248,6 +248,7 @@ pub(super) fn wire_session_callbacks(
             w.set_dialog_rdp_sound(false);
             w.set_dialog_rdp_clipboard(true);
             w.set_dialog_rdp_gfx(false);
+            w.set_dialog_rdp_capture_keys(true);
             w.set_dialog_rdp_extra_args("".into());
             w.set_dialog_rdp_show_advanced(false);
             w.set_dialog_rdp_preview("".into());
@@ -540,6 +541,7 @@ pub(super) fn wire_session_callbacks(
                 w.set_dialog_rdp_sound(session.rdp_sound);
                 w.set_dialog_rdp_clipboard(session.rdp_clipboard);
                 w.set_dialog_rdp_gfx(session.rdp_gfx);
+                w.set_dialog_rdp_capture_keys(session.rdp_capture_keys);
                 w.set_dialog_rdp_extra_args(session.rdp_extra_args.clone().into());
                 w.set_dialog_rdp_show_advanced(!session.rdp_extra_args.is_empty());
                 w.set_dialog_rdp_preview("".into());
