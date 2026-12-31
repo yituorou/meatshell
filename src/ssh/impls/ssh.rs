@@ -1458,82 +1458,151 @@ pub(crate) async fn authenticate_session(
     config: Arc<client::Config>,
     events: &UnboundedSender<SessionEvent>,
 ) -> Result<AuthResult> {
-    let (user, password) = match resolve_credentials(session, events).await {
-        Some(c) => c,
-        None => return Ok(AuthResult::Cancelled),
-    };
-
-    let _ = events.send(SessionEvent::Status(format!(
-        "{} {}@{}:{}",
-        t("正在认证", "Authenticating"),
-        user,
-        session.host,
-        session.port
-    )));
-
-    let authed = match session.auth {
-        AuthMethod::Password => {
-            let mut ok = network_stage(
-                &format!("password authentication at {}:{}", session.host, session.port),
-                handle.authenticate_password(&user, password.as_str()),
-            )
-            .await?
-            .success();
-            if !ok {
-                // russh can't switch auth methods on a handle whose first attempt
-                // already failed (it hangs), so reconnect on a fresh handle before
-                // trying keyboard-interactive (#86).
-                disconnect_ssh(handle, "authentication fallback").await;
-                let (h, jh, targets, x11) =
-                    Box::pin(connect_ssh(session, jump, config.clone(), events)).await?;
-                *handle = h;
-                *jump_handle = jh;
-                *remote_forwards = targets;
-                *x11_state = x11;
-                ok = keyboard_interactive_auth(
-                    handle,
-                    &user,
-                    password.as_str(),
-                    &session.id,
-                    &session.host,
-                    events,
-                )
-                .await
-                .context("keyboard-interactive auth failed")?;
+    // A wrong saved password used to end the session with "authentication
+    // failed". Password-style logins ask once more (#645): the user gets a
+    // fresh prompt, a fresh handle (russh cannot retry on one whose attempt
+    // already failed, #86) and a second chance. A refusal of the second
+    // attempt is the final answer.
+    let mut retrying_password = false;
+    let authed = loop {
+        let (user, password) = if retrying_password {
+            match prompt_password_again(session, events).await {
+                Some(password) => (session.user.trim().to_string(), password),
+                None => return Ok(AuthResult::Cancelled),
             }
-            ok
-        }
-        AuthMethod::KeyboardInteractive => keyboard_interactive_auth(
-            handle,
-            &user,
-            password.as_str(),
-            &session.id,
-            &session.host,
-            events,
-        )
-        .await
-        .context("keyboard-interactive auth failed")?,
-        AuthMethod::Key => {
-            // An encrypted private key needs its passphrase; we reuse the
-            // session's password field for it (empty = unencrypted key) (#90).
-            let pass = password.as_str();
-            let keypair = load_session_private_key(session, pass)?;
-            let hash = rsa_hash(handle, keypair.algorithm().is_rsa()).await;
-            let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(keypair), hash);
-            network_stage(
-                &format!("public-key authentication at {}:{}", session.host, session.port),
-                handle.authenticate_publickey(&user, key_with_hash),
+        } else {
+            match resolve_credentials(session, events).await {
+                Some(c) => c,
+                None => return Ok(AuthResult::Cancelled),
+            }
+        };
+
+        let _ = events.send(SessionEvent::Status(format!(
+            "{} {}@{}:{}",
+            t("正在认证", "Authenticating"),
+            user,
+            session.host,
+            session.port
+        )));
+
+        let ok = match session.auth {
+            AuthMethod::Password => {
+                let mut ok = network_stage(
+                    &format!("password authentication at {}:{}", session.host, session.port),
+                    handle.authenticate_password(&user, password.as_str()),
+                )
+                .await?
+                .success();
+                if !ok {
+                    // russh can't switch auth methods on a handle whose first attempt
+                    // already failed (it hangs), so reconnect on a fresh handle before
+                    // trying keyboard-interactive (#86).
+                    disconnect_ssh(handle, "authentication fallback").await;
+                    let (h, jh, targets, x11) =
+                        Box::pin(connect_ssh(session, jump, config.clone(), events)).await?;
+                    *handle = h;
+                    *jump_handle = jh;
+                    *remote_forwards = targets;
+                    *x11_state = x11;
+                    ok = keyboard_interactive_auth(
+                        handle,
+                        &user,
+                        password.as_str(),
+                        &session.id,
+                        &session.host,
+                        events,
+                    )
+                    .await
+                    .context("keyboard-interactive auth failed")?;
+                }
+                ok
+            }
+            AuthMethod::KeyboardInteractive => keyboard_interactive_auth(
+                handle,
+                &user,
+                password.as_str(),
+                &session.id,
+                &session.host,
+                events,
             )
-            .await?
-            .success()
+            .await
+            .context("keyboard-interactive auth failed")?,
+            AuthMethod::Key => {
+                // An encrypted private key needs its passphrase; we reuse the
+                // session's password field for it (empty = unencrypted key) (#90).
+                let pass = password.as_str();
+                let keypair = load_session_private_key(session, pass)?;
+                let hash = rsa_hash(handle, keypair.algorithm().is_rsa()).await;
+                let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(keypair), hash);
+                network_stage(
+                    &format!("public-key authentication at {}:{}", session.host, session.port),
+                    handle.authenticate_publickey(&user, key_with_hash),
+                )
+                .await?
+                .success()
+            }
+            AuthMethod::Agent => agent_auth(handle, &user, session, events).await?,
+        };
+        if ok {
+            break true;
         }
-        AuthMethod::Agent => agent_auth(handle, &user, session, events).await?,
+        // Only a password-style login can be retried with another password;
+        // a key or agent refusal is final.
+        if retrying_password
+            || !matches!(
+                session.auth,
+                AuthMethod::Password | AuthMethod::KeyboardInteractive
+            )
+        {
+            break false;
+        }
+        retrying_password = true;
+        let _ = events.send(SessionEvent::Status(format!(
+            "{} {}@{}",
+            t(
+                "认证失败，请重新输入密码",
+                "Authentication failed, enter the password again"
+            ),
+            session.user.trim(),
+            session.host
+        )));
+        // The failed attempt left this handle unusable for another method.
+        disconnect_ssh(handle, "authentication retry").await;
+        let (h, jh, targets, x11) =
+            Box::pin(connect_ssh(session, jump, config.clone(), events)).await?;
+        *handle = h;
+        *jump_handle = jh;
+        *remote_forwards = targets;
+        *x11_state = x11;
     };
 
     if authed {
         Ok(AuthResult::Success)
     } else {
         Ok(AuthResult::Failed)
+    }
+}
+
+/// Ask for a password again after an authentication failure (#645), ignoring
+/// whatever was stored. `None` means the user cancelled the prompt.
+async fn prompt_password_again(
+    session: &Session,
+    events: &UnboundedSender<SessionEvent>,
+) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    events
+        .send(SessionEvent::CredentialPrompt {
+            session_id: session.id.clone(),
+            host: session.host.clone(),
+            user: session.user.trim().to_string(),
+            need_user: false,
+            need_password: true,
+            responder: CredentialResponder::new(tx),
+        })
+        .ok()?;
+    match rx.await {
+        Ok(Some((_user, password, _remember))) => Some(password),
+        _ => None,
     }
 }
 
@@ -6327,5 +6396,57 @@ mod compat_mac_tests {
         handshake_with_server_macs(&[russh::mac::HMAC_SHA1_ETM])
             .await
             .expect("a server offering only hmac-sha1-etm must still be reachable");
+    }
+}
+
+#[cfg(test)]
+mod password_retry_tests {
+    use super::prompt_password_again;
+    use crate::config::{Secret, Session};
+    use crate::ssh::structs::SessionEvent;
+
+    /// #645: after a wrong saved password the user is asked again, with the
+    /// dialog asking for the password only (the user name is known) and the
+    /// stored password not silently reused.
+    #[tokio::test]
+    async fn a_failed_password_prompts_again_for_the_password_only() {
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        let task = tokio::spawn(async move {
+            let mut session = Session::new_empty();
+            session.user = "alice".into();
+            session.password = Secret::new("wrong".to_string());
+            prompt_password_again(&session, &events).await
+        });
+
+        let event = rx.recv().await.expect("a prompt was sent");
+        match event {
+            SessionEvent::CredentialPrompt {
+                user,
+                need_user,
+                need_password,
+                responder,
+                ..
+            } => {
+                assert_eq!(user, "alice");
+                assert!(!need_user);
+                assert!(need_password);
+                responder.respond(Some(("alice".into(), "right".into(), false)));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(task.await.unwrap(), Some("right".to_string()));
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_second_prompt_is_not_a_password() {
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        let task = tokio::spawn(async move {
+            let session = Session::new_empty();
+            prompt_password_again(&session, &events).await
+        });
+        if let Some(SessionEvent::CredentialPrompt { responder, .. }) = rx.recv().await {
+            responder.respond(None);
+        }
+        assert_eq!(task.await.unwrap(), None);
     }
 }
