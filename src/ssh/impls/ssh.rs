@@ -1443,6 +1443,19 @@ pub(crate) enum AuthResult {
     Failed,
 }
 
+/// Whether a session should be offered the SSH "none" method before any
+/// credential prompt (#658). Only password-style logins with nothing stored
+/// qualify: a key or agent session authenticates on its own, and a stored
+/// password means the server is not passwordless.
+fn tries_passwordless_login(session: &Session) -> bool {
+    session.password.as_str().is_empty()
+        && !session.user.trim().is_empty()
+        && matches!(
+            session.auth,
+            AuthMethod::Password | AuthMethod::KeyboardInteractive
+        )
+}
+
 /// Authenticate an already-connected SSH handle using the session's method,
 /// prompting for missing credentials and supporting explicit / fallback
 /// `keyboard-interactive` auth (#86, #249). Shared by the shell, SFTP and
@@ -1458,6 +1471,32 @@ pub(crate) async fn authenticate_session(
     config: Arc<client::Config>,
     events: &UnboundedSender<SessionEvent>,
 ) -> Result<AuthResult> {
+    // Passwordless servers (OpenWrt's dropbear with an empty root password)
+    // accept the "none" method outright, and never show a password prompt.
+    // Try it before asking for a password that does not exist — but only for
+    // the methods that would otherwise prompt; keys and the agent never need
+    // it. A refusal costs one reconnect, because russh cannot try a second
+    // method on a handle whose first attempt failed (#86).
+    if tries_passwordless_login(session) {
+        let user = session.user.trim();
+        let accepted = network_stage(
+            &format!("none authentication at {}:{}", session.host, session.port),
+            handle.authenticate_none(user),
+        )
+        .await?
+        .success();
+        if accepted {
+            return Ok(AuthResult::Success);
+        }
+        disconnect_ssh(handle, "passwordless login declined").await;
+        let (h, jh, targets, x11) =
+            Box::pin(connect_ssh(session, jump, config.clone(), events)).await?;
+        *handle = h;
+        *jump_handle = jh;
+        *remote_forwards = targets;
+        *x11_state = x11;
+    }
+
     let (user, password) = match resolve_credentials(session, events).await {
         Some(c) => c,
         None => return Ok(AuthResult::Cancelled),
@@ -6327,5 +6366,54 @@ mod compat_mac_tests {
         handshake_with_server_macs(&[russh::mac::HMAC_SHA1_ETM])
             .await
             .expect("a server offering only hmac-sha1-etm must still be reachable");
+    }
+}
+
+#[cfg(test)]
+mod passwordless_login_tests {
+    use super::tries_passwordless_login;
+    use crate::config::{AuthMethod, Secret, Session};
+
+    /// #658: an OpenWrt root with no password logs in through the "none"
+    /// method, with no prompt. A stored empty password on a password or
+    /// keyboard-interactive session is what asks for that attempt.
+    #[test]
+    fn an_empty_password_session_tries_none_before_prompting() {
+        for auth in [AuthMethod::Password, AuthMethod::KeyboardInteractive] {
+            let session = Session {
+                user: "root".into(),
+                auth,
+                ..Session::new_empty()
+            };
+            assert!(tries_passwordless_login(&session));
+        }
+    }
+
+    #[test]
+    fn key_agent_or_password_holding_sessions_skip_the_none_attempt() {
+        let with_password = Session {
+            user: "root".into(),
+            auth: AuthMethod::Password,
+            password: Secret::new("secret".to_string()),
+            ..Session::new_empty()
+        };
+        assert!(!tries_passwordless_login(&with_password));
+
+        for auth in [AuthMethod::Key, AuthMethod::Agent] {
+            let session = Session {
+                user: "root".into(),
+                auth,
+                ..Session::new_empty()
+            };
+            assert!(!tries_passwordless_login(&session));
+        }
+
+        // No user name means the UI has to ask first anyway.
+        let no_user = Session {
+            user: String::new(),
+            auth: AuthMethod::Password,
+            ..Session::new_empty()
+        };
+        assert!(!tries_passwordless_login(&no_user));
     }
 }
