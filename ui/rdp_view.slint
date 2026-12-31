@@ -163,9 +163,19 @@ export component RdpView inherits Rectangle {
             height: parent.height;
 
             // Keyboard focus follows the click, like a real remote desktop.
-            keys := FocusScope {
-                width: parent.width;
-                height: parent.height;
+            // A hidden TextInput rather than a plain FocusScope: it is what
+            // receives IME composition (Chinese, Japanese, …), so committed
+            // text reaches the remote desktop (#673). Keys are still forwarded
+            // from key-pressed — returning `accept` there stops Slint from
+            // inserting them into the input, and `edited` only fires for IME
+            // commits that arrive outside the normal key path.
+            keys := TextInput {
+                x: 0px; y: 0px;
+                width: 0px;
+                height: 0px;
+                opacity: 0;
+                text-cursor-width: 0px;
+                single-line: true;
                 key-pressed(e) => {
                     root.handle-key(e.text, true, e.modifiers);
                     accept
@@ -173,6 +183,15 @@ export component RdpView inherits Rectangle {
                 key-released(e) => {
                     root.handle-key(e.text, false, e.modifiers);
                     accept
+                }
+                edited => {
+                    if (self.preedit-text == "" && self.text != "") {
+                        // Committed IME text: one text event pair per character,
+                        // sent as down/up so the server sees each character once.
+                        root.key-text(self.text, true, 0);
+                        root.key-text(self.text, false, 0);
+                        self.text = "";
+                    }
                 }
             }
 
