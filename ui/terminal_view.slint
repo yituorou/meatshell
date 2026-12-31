@@ -501,6 +501,8 @@ export component TerminalView inherits Rectangle {
     callback match-shortcut(string, bool, bool, bool, bool, bool) -> string;
     // Ctrl+Shift+N (⌘⇧N on macOS) — open a new application window (#multi-window).
     callback new-window-key();
+    // Close the tab this view shows (#674).
+    callback close-tab-key();
     // Font zoom: Ctrl+= / Ctrl+- / Ctrl+0 (⌘ on macOS). Direction:
     // 1 = larger, -1 = smaller, 0 = reset to default.
     callback zoom-key(int /* direction */, bool /* window-wide */);
@@ -1701,7 +1703,7 @@ export component TerminalView inherits Rectangle {
                     } else if (!root.visible && (act == "zen" || act == "fullscreen"
                             || act == "zoom-in" || act == "zoom-out" || act == "zoom-reset"
                             || act == "zoom-in-all" || act == "zoom-out-all"
-                            || act == "zoom-reset-all")) {
+                            || act == "zoom-reset-all" || act == "close-tab")) {
                         reject
                     } else if (act == "next-tab" || act == "prev-tab") {
                         root.cycle-tab(act == "prev-tab");
@@ -1716,6 +1718,9 @@ export component TerminalView inherits Rectangle {
                     // reaches the remote shell.
                     } else if (act == "new-window") {
                         root.new-window-key();
+                        accept
+                    } else if (act == "close-tab") {
+                        root.close-tab-key();
                         accept
                     } else if (act == "zen") {
                         root.zen-key();

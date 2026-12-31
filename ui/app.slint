@@ -3005,6 +3005,10 @@ export component AppWindow inherits Window {
                             return root.match-shortcut(t, c, m, a, s, alt-screen);
                         }
                         new-window-key() => { root.new-window-clicked(); }
+                        // The shortcut goes through the same close path as the
+                        // tab's × (unsaved-editor confirm, session teardown, pane
+                        // re-homing) (#674).
+                        close-tab-key() => { root.pane-tab-closed(pane.id, term.id); }
                         zoom-key(direction, window-wide) => { root.zoom-term-font(term.id, direction, window-wide); }
                         zen-key() => { root.toggle-zen-key(); }
                         fullscreen-key() => { root.toggle-term-fullscreen(); }
